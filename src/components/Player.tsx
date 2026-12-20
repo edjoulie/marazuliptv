@@ -122,6 +122,7 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
           acceptRanges: r.headers.get("accept-ranges"),
           redirected: r.redirected,
           finalUrl: r.url,
+          sameHost: new URL(r.url).host === new URL(request.url).host,
         }),
       )
       .catch((e) => diag("probe.failed", { error: String(e), hint: "CORS refusé, serveur injoignable ou redirection bloquée" }));
@@ -139,12 +140,16 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
         el.setAttribute("fallback", "native");
         el.setAttribute("wasmurl", "/movi.wasm");
         el.setAttribute("subtitlesize", "28");
+        el.setAttribute("objectfit", "contain");
         if (!request.live) {
           el.setAttribute("resume", "");
           el.setAttribute("resumekey", request.key);
         }
         el.style.width = "100%";
         el.style.height = "100%";
+        el.style.display = "block";
+        el.style.maxWidth = "100%";
+        el.style.maxHeight = "100%";
         el.addEventListener("trackschange", () => {
           diag("trackschange", {
             audio: el.player?.getAudioTracks().map((t) => [t.id, t.language, t.label, t.codec, t.channels]),
@@ -155,6 +160,8 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
         el.addEventListener("nativefallback", (e) => {
           diag("nativefallback", (e as CustomEvent).detail);
           setNative(true);
+          // Wait a bit so the probe result is in the journal, then report automatically.
+          setTimeout(() => void sendDiag(`nativefallback: ${request.title}`).then((ok) => ok && setReport("sent")), 4000);
         });
         for (const ev of ["loadedmetadata", "canplay", "playing", "waiting", "stalled", "linearmode", "smoothwarning", "statechange", "errordisplay", "ended"]) {
           el.addEventListener(ev, (e) => diag(`movi.${ev}`, (e as CustomEvent).detail));

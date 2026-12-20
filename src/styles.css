@@ -133,3 +133,12 @@ code { background: #000; padding: 0.1rem 0.35rem; border-radius: 4px; font-size:
 }
 .diag-actions { margin-top: 0.6rem; }
 .diag-actions button { font-size: 0.85rem; padding: 0.4rem 0.8rem; }
+/* Keep the top bar above the video and the video inside its box (native fallback on mobile). */
+.player-top { position: relative; z-index: 10; flex: 0 0 auto; }
+.player-host { position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.player-host > movi-player { flex: 1 1 auto; }
+.toast { z-index: 11; }
+@media (max-width: 700px) {
+  .player-top { gap: 0.5rem; padding: 0.5rem; }
+  .player-top .ghost, .player-top .primary { padding: 0.45rem 0.7rem; font-size: 0.85rem; }
+}
