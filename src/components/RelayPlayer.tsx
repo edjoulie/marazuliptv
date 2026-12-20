@@ -3,7 +3,7 @@ import type { PlayRequest } from "./Player";
 import { relayProbe, relaySession, relayStop, relaySubs, relayVideoUrl, type Cue, type ProbeResult } from "../lib/relay";
 import { getPrefs, setPrefs } from "../lib/store";
 import { langLabel, normLang } from "../lib/lang";
-import { diag, sendDiag } from "../lib/diag";
+import { diag, redact, sendDiag } from "../lib/diag";
 import type { TrackPrefs } from "../lib/types";
 
 const fmt = (s: number) => {
@@ -58,9 +58,9 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
           return v.play();
         });
       } catch (e) {
-        const msg = (e as Error).message;
-        diag("relay.error", msg);
-        setError(msg);
+        const raw = redact((e as Error).message);
+        diag("relay.error", raw);
+        setError(friendly(raw));
         setLoading(false);
         void sendDiag(`relay: ${request.title}`);
       }
@@ -93,9 +93,9 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
         const resumeAt = p.duration && saved > 30 && saved < p.duration - 60 ? saved - 5 : 0;
         await startAt(resumeAt, ai, si, p);
       } catch (e) {
-        const msg = (e as Error).message;
-        diag("relay.probe.error", msg);
-        setError(msg);
+        const raw = redact((e as Error).message);
+        diag("relay.probe.error", raw);
+        setError(friendly(raw));
         setLoading(false);
         void sendDiag(`relay.probe: ${request.title}`);
       }
@@ -355,4 +355,12 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
       )}
     </div>
   );
+}
+
+/** Message lisible, sans URL (les URL IPTV contiennent les identifiants). */
+function friendly(raw: string): string {
+  const noUrl = raw.replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim();
+  if (/timed out|timeout/i.test(raw))
+    return "Le relais n'arrive pas à joindre le serveur IPTV (délai dépassé). " + noUrl;
+  return noUrl || "Erreur du relais.";
 }

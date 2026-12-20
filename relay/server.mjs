@@ -97,7 +97,9 @@ function run(cmd, args, timeoutMs) {
     p.stderr.on("data", (d) => (err += d));
     p.on("close", (code) => {
       clearTimeout(timer);
-      code === 0 ? resolve(out) : reject(new Error(err.trim().split("\n").pop() || `exit ${code}`));
+      const last = err.trim().split("\n").pop() || `exit ${code}`;
+      // Ne jamais renvoyer l'URL : elle contient les identifiants IPTV.
+      code === 0 ? resolve(out) : reject(new Error(last.replace(/https?:\/\/\S+/g, "<flux>")));
     });
   });
 }
