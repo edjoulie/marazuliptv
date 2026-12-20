@@ -37,7 +37,7 @@ Sans cet en-tête, aucun lecteur web sans serveur ne peut charger le catalogue.
 
 ### 2. GitHub
 1. Crée le repo `marazuliptv` et pousse ce code sur `main`.
-2. Settings → Secrets and variables → Actions → ajoute `VITE_SUPABASE_URL` et `VITE_SUPABASE_ANON_KEY`.
+2. La config Supabase est dans `.env.production` (clé publishable, publique par conception).
 3. Settings → Pages → Source : **GitHub Actions**.
 4. Modifie `public/CNAME` avec ton sous-domaine (ex. `tv.ton-domaine.fr`).
 5. Settings → Pages → Custom domain : saisis le même sous-domaine, et laisse **« Enforce HTTPS » décoché**.
