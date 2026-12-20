@@ -166,7 +166,7 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
             v.className = "native-video";
             v.src = request.url;
             v.controls = true;
-            v.autoplay = true;
+            v.autoplay = false;
             v.playsInline = true;
             v.addEventListener("error", () => {
               const code = v.error?.code;
@@ -196,9 +196,23 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
             el.remove();
             elRef.current = null;
             host.current.appendChild(v);
+            v.play().catch(() => {
+              // Autoplay with sound refused: start muted and let the user unmute with the native controls.
+              diag("native.autoplay-muted");
+              v.muted = true;
+              void v.play();
+            });
           }
           // Wait a bit so the probe result is in the journal, then report automatically.
           setTimeout(() => void sendDiag(`nativefallback: ${request.title}`).then((ok) => ok && setReport("sent")), 4000);
+        });
+        // The player starts muted so autoplay is allowed; the user already tapped "Lecture", so turn sound on.
+        el.addEventListener("playing", () => {
+          try {
+            (el as unknown as { muted: boolean }).muted = false;
+          } catch {
+            /* ignore */
+          }
         });
         for (const ev of ["loadedmetadata", "canplay", "playing", "waiting", "stalled", "linearmode", "smoothwarning", "statechange", "errordisplay", "ended"]) {
           el.addEventListener(ev, (e) => diag(`movi.${ev}`, (e as CustomEvent).detail));
