@@ -64,3 +64,8 @@ npm run build
 - Le mode « compatibilité » (repli natif) s'active si le serveur refuse CORS sur les vidéos : la lecture marche, mais le choix des pistes est limité.
 - L'historique « Reprendre » est stocké dans le navigateur ; les préférences de langue sont synchronisées via Supabase.
 - Les identifiants Xtream sont stockés dans Supabase, lisibles uniquement par leur propriétaire (RLS).
+
+## Hébergement IONOS (recommandé, plan B)
+GitHub Pages délivre automatiquement un certificat HTTPS, et Chrome bascule alors le site en HTTPS, ce qui bloque les flux HTTP. Sur IONOS :
+1. `npm run build`, puis copie le contenu de `dist/` (y compris `.htaccess`) dans le dossier du sous-domaine.
+2. Ne rattache **aucun certificat SSL** au sous-domaine dans IONOS, et vérifie qu'aucun certificat générique `*.lhib.io` ne le couvre.
