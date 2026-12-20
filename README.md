@@ -32,19 +32,19 @@ Sans cet en-tête, aucun lecteur web sans serveur ne peut charger le catalogue.
 2. SQL Editor → colle et exécute `supabase/schema.sql`.
 3. Authentication → Providers → Email : **désactive « Allow new users to sign up »** (site privé).
 4. Authentication → Users → **Add user** pour chaque personne (email + mot de passe).
-5. Authentication → URL Configuration → Site URL : `http://marazuliptv.lhib.io`.
+5. Authentication → URL Configuration → Site URL : `http://tv.lhib.io`.
 6. Project Settings → API : note l'URL du projet et la clé `anon`.
 
 ### 2. GitHub
 1. Crée le repo `marazuliptv` et pousse ce code sur `main`.
 2. La config Supabase est dans `.env.production` (clé publishable, publique par conception).
 3. Settings → Pages → Source : **GitHub Actions**.
-4. Modifie `public/CNAME` avec ton sous-domaine (`marazuliptv.lhib.io`).
+4. Modifie `public/CNAME` avec ton sous-domaine (`tv.lhib.io`).
 5. Settings → Pages → Custom domain : saisis le même sous-domaine, et laisse **« Enforce HTTPS » décoché**.
 
 ### 3. DNS chez IONOS
-- Enregistrement **CNAME** : `marazuliptv` → `edjoulie.github.io`.
-- Optionnel mais recommandé : un enregistrement **CAA** sur `marazuliptv` avec la valeur `0 issue ";"`. Il empêche l'émission d'un certificat pour ce sous-domaine, donc le navigateur ne pourra pas basculer en HTTPS (ce qui casserait la lecture). À tester après déploiement.
+- Enregistrements **A** : `tv` → `185.199.108.153` et `185.199.109.153` (IP GitHub Pages). Pas de CNAME : il est incompatible avec le CAA sur le même nom.
+- Optionnel mais recommandé : un enregistrement **CAA** sur `tv` avec la valeur `0 issue ";"`. Il empêche l'émission d'un certificat pour ce sous-domaine, donc le navigateur ne pourra pas basculer en HTTPS (ce qui casserait la lecture). À tester après déploiement.
 - Évite les extensions `.dev`, `.app`, `.page` : elles imposent le HTTPS.
 
 Doc GitHub : https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site
