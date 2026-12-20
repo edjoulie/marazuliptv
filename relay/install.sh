@@ -4,8 +4,8 @@
 set -euo pipefail
 
 echo "==> Paquets (Docker, git)"
-sudo apt-get update -y
-sudo apt-get install -y docker.io docker-compose-v2 git iptables-persistent
+sudo DEBIAN_FRONTEND=noninteractive apt-get update -y
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2 git iptables-persistent
 
 echo "==> Pare-feu de la VM : ouverture du port 80"
 if ! sudo iptables -C INPUT -p tcp --dport 80 -j ACCEPT 2>/dev/null; then
