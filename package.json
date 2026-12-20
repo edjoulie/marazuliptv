@@ -1,0 +1,28 @@
+{
+  "name": "marazuliptv",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.ts",
+    "copy-wasm": "node -e \"require('fs').copyFileSync('node_modules/movi-player/dist/movi.wasm','public/movi.wasm')\"",
+    "predev": "npm run copy-wasm",
+    "prebuild": "npm run copy-wasm"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.1",
+    "movi-player": "^0.4.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
+  }
+}

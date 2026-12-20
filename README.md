@@ -1,0 +1,66 @@
+# marazuliptv
+
+Lecteur IPTV web type Netflix, multi-utilisateurs : chacun se connecte avec email + mot de passe et gère ses propres playlists (Xtream Codes ou lien M3U). Le point fort : un vrai menu **Audio & sous-titres** qui lit les pistes intégrées aux fichiers MKV/MP4 et mémorise tes langues préférées.
+
+- Front : Vite + React + TypeScript, site 100 % statique (GitHub Pages)
+- Comptes et playlists : Supabase (Auth + Postgres avec Row Level Security)
+- Lecteur : [movi-player](https://www.npmjs.com/package/movi-player) (FFmpeg compilé en WebAssembly), avec repli sur le lecteur natif du navigateur
+
+## Pourquoi le site doit être en HTTP
+
+Les serveurs Xtream envoient en `http://`. Une page en `https://` n'a pas le droit de les lire (contenu mixte). Le site est donc publié **en HTTP** sur ton domaine.
+
+Conséquences :
+1. **Sécurité** : le login part en HTTPS vers Supabase, mais la page elle-même peut être modifiée sur un réseau piégé (Wi-Fi public). Utilise un mot de passe unique pour ce site.
+2. **Décodage** : hors HTTPS, le navigateur désactive WebCodecs. Le lecteur décode alors en logiciel (WebAssembly). C'est testé et fonctionnel, mais plus gourmand en CPU (OK en 1080p H.264, à vérifier en 4K/HEVC).
+3. **Chrome 154+** essaie d'abord le HTTPS et affiche un avertissement avant un site HTTP. Clique « Continuer vers le site » la première fois ; Chrome ne redemande plus pour un site visité régulièrement.
+
+## Prérequis côté fournisseur IPTV : CORS
+
+Le catalogue et la lecture avancée passent par JavaScript : le serveur doit renvoyer `Access-Control-Allow-Origin`. Test depuis un terminal :
+
+```bash
+curl -sI -H "Origin: http://test.com" "http://SERVEUR:PORT/player_api.php?username=USER&password=PASS" | grep -i -E "access-control|HTTP/"
+```
+
+Sans cet en-tête, aucun lecteur web sans serveur ne peut charger le catalogue.
+
+## Mise en place (une seule fois)
+
+### 1. Supabase
+1. Crée un projet sur supabase.com (offre gratuite suffisante).
+2. SQL Editor → colle et exécute `supabase/schema.sql`.
+3. Authentication → Providers → Email : **désactive « Allow new users to sign up »** (site privé).
+4. Authentication → Users → **Add user** pour chaque personne (email + mot de passe).
+5. Authentication → URL Configuration → Site URL : `http://tv.ton-domaine.fr`.
+6. Project Settings → API : note l'URL du projet et la clé `anon`.
+
+### 2. GitHub
+1. Crée le repo `marazuliptv` et pousse ce code sur `main`.
+2. Settings → Secrets and variables → Actions → ajoute `VITE_SUPABASE_URL` et `VITE_SUPABASE_ANON_KEY`.
+3. Settings → Pages → Source : **GitHub Actions**.
+4. Modifie `public/CNAME` avec ton sous-domaine (ex. `tv.ton-domaine.fr`).
+5. Settings → Pages → Custom domain : saisis le même sous-domaine, et laisse **« Enforce HTTPS » décoché**.
+
+### 3. DNS chez IONOS
+- Enregistrement **CNAME** : `tv` → `edjoulie.github.io` (remplace par ton nom d'utilisateur GitHub).
+- Optionnel mais recommandé : un enregistrement **CAA** sur `tv` avec la valeur `0 issue ";"`. Il empêche l'émission d'un certificat pour ce sous-domaine, donc le navigateur ne pourra pas basculer en HTTPS (ce qui casserait la lecture). À tester après déploiement.
+- Évite les extensions `.dev`, `.app`, `.page` : elles imposent le HTTPS.
+
+Doc GitHub : https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site
+
+## Développement
+
+```bash
+cp .env.example .env    # renseigne l'URL et la clé anon Supabase
+npm install
+npm run dev
+npm test
+npm run build
+```
+
+## Limites connues
+- Les sous-titres et pistes doivent être **intégrés** au fichier (MKV/MP4). Les flux live HLS exposent leurs pistes s'ils en déclarent.
+- Le mode « compatibilité » (repli natif) s'active si le serveur refuse CORS sur les vidéos : la lecture marche, mais le choix des pistes est limité.
+- L'historique « Reprendre » est stocké dans le navigateur ; les préférences de langue sont synchronisées via Supabase.
+- Les identifiants Xtream sont stockés dans Supabase, lisibles uniquement par leur propriétaire (RLS).
