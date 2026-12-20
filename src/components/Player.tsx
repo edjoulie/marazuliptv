@@ -160,6 +160,43 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
         el.addEventListener("nativefallback", (e) => {
           diag("nativefallback", (e as CustomEvent).detail);
           setNative(true);
+          // Swap the library's fallback for our own <video>: same playback, but a layout we control.
+          if (host.current && !host.current.querySelector("video.native-video")) {
+            const v = document.createElement("video");
+            v.className = "native-video";
+            v.src = request.url;
+            v.controls = true;
+            v.autoplay = true;
+            v.playsInline = true;
+            v.addEventListener("error", () => {
+              const code = v.error?.code;
+              diag("native.error", { code, message: v.error?.message });
+              setError(
+                code === 4
+                  ? "Format non pris en charge par le lecteur natif de ce navigateur."
+                  : code === 2
+                    ? "Erreur réseau pendant la lecture."
+                    : "Lecture impossible.",
+              );
+              void sendDiag(`native.error: ${request.title}`).then((ok) => ok && setReport("sent"));
+            });
+            v.addEventListener("loadedmetadata", () =>
+              diag("native.loadedmetadata", {
+                w: v.videoWidth,
+                h: v.videoHeight,
+                audioTracks: (v as unknown as { audioTracks?: { length: number } }).audioTracks?.length ?? "n/a",
+                textTracks: v.textTracks.length,
+              }),
+            );
+            try {
+              (el as unknown as { pause?: () => void }).pause?.();
+            } catch {
+              /* ignore */
+            }
+            el.remove();
+            elRef.current = null;
+            host.current.appendChild(v);
+          }
           // Wait a bit so the probe result is in the journal, then report automatically.
           setTimeout(() => void sendDiag(`nativefallback: ${request.title}`).then((ok) => ok && setReport("sent")), 4000);
         });
@@ -185,6 +222,7 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
       }
       elRef.current?.remove();
       elRef.current = null;
+      host.current?.querySelector("video.native-video")?.remove();
     };
   }, [request, readTracks]);
 

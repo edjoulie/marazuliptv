@@ -142,3 +142,13 @@ code { background: #000; padding: 0.1rem 0.35rem; border-radius: 4px; font-size:
   .player-top { gap: 0.5rem; padding: 0.5rem; }
   .player-top .ghost, .player-top .primary { padding: 0.45rem 0.7rem; font-size: 0.85rem; }
 }
+/* Mobile: never let the page get wider than the screen (it made the browser zoom out). */
+html, body { max-width: 100%; overflow-x: hidden; }
+.topbar { flex-wrap: wrap; }
+@media (max-width: 700px) {
+  .topbar { gap: 0.5rem; padding: 0.6rem 3%; }
+  .topbar .logo { font-size: 1.2rem; }
+  .topbar .ghost { padding: 0.4rem 0.65rem; font-size: 0.8rem; }
+  .pl-select { max-width: 40vw; }
+}
+.native-video { width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; background: #000; display: block; }
