@@ -1,0 +1,358 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PlayRequest } from "./Player";
+import { relayProbe, relaySession, relayStop, relaySubs, relayVideoUrl, type Cue, type ProbeResult } from "../lib/relay";
+import { getPrefs, setPrefs } from "../lib/store";
+import { langLabel, normLang } from "../lib/lang";
+import { diag, sendDiag } from "../lib/diag";
+import type { TrackPrefs } from "../lib/types";
+
+const fmt = (s: number) => {
+  if (!Number.isFinite(s) || s < 0) s = 0;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = Math.floor(s % 60);
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m}:${String(sec).padStart(2, "0")}`;
+};
+const channelsLabel = (n?: number) => (n ? (n >= 6 ? "5.1" : n === 2 ? "Stéréo" : n === 1 ? "Mono" : `${n} canaux`) : "");
+const resumeKey = (k: string) => `mz.resume.${k}`;
+
+export default function RelayPlayer({ request, onClose }: { request: PlayRequest; onClose: () => void }) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const video = useRef<HTMLVideoElement>(null);
+  const prefs = useRef<TrackPrefs>({ audio_lang: null, subtitle_lang: null });
+  const sessionRef = useRef<{ id: string; offset: number } | null>(null);
+  const cuesRef = useRef<Cue[]>([]);
+  const hideTimer = useRef<number | undefined>(undefined);
+
+  const [probe, setProbe] = useState<ProbeResult | null>(null);
+  const [audio, setAudio] = useState(0);
+  const [sub, setSub] = useState<number | null>(null);
+  const [now, setNow] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [panel, setPanel] = useState(false);
+  const [controls, setControls] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [cueText, setCueText] = useState("");
+  const [scrub, setScrub] = useState<number | null>(null);
+
+  const duration = probe?.duration ?? null;
+
+  /* ------------------------------------------------------------ start / seek */
+  const startAt = useCallback(
+    async (t: number, a: number, s: number | null, p: ProbeResult) => {
+      setLoading(true);
+      setError(null);
+      cuesRef.current = [];
+      setCueText("");
+      try {
+        const sess = await relaySession({ url: request.url, audio: a, sub: s, start: Math.max(0, Math.floor(t)), videoCodec: p.video?.codec });
+        diag("relay.session", { start: t, offset: sess.offset, audio: a, sub: s });
+        sessionRef.current = sess;
+        setNow(sess.offset);
+        const v = video.current!;
+        v.src = relayVideoUrl(sess.id);
+        await v.play().catch(() => {
+          v.muted = true;
+          diag("relay.autoplay-muted");
+          return v.play();
+        });
+      } catch (e) {
+        const msg = (e as Error).message;
+        diag("relay.error", msg);
+        setError(msg);
+        setLoading(false);
+        void sendDiag(`relay: ${request.title}`);
+      }
+    },
+    [request],
+  );
+
+  /* ------------------------------------------------------------ init */
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      diag("play.start", { url: request.url, via: "relay", live: !!request.live });
+      prefs.current = await getPrefs();
+      try {
+        const p = await relayProbe(request.url);
+        if (cancelled) return;
+        diag("relay.probe", p);
+        setProbe(p);
+        const pa = prefs.current.audio_lang;
+        const a = (pa && p.audio.find((t) => normLang(t.lang) === pa)) || p.audio.find((t) => t.default) || p.audio[0];
+        const ps = prefs.current.subtitle_lang;
+        const textSubs = p.subs.filter((t) => t.text);
+        const sameLang = ps && ps !== "off" ? textSubs.filter((t) => normLang(t.lang) === ps) : [];
+        const sChoice = sameLang.find((t) => !t.forced) ?? sameLang[0] ?? null;
+        const ai = a?.index ?? 0;
+        const si = sChoice?.index ?? null;
+        setAudio(ai);
+        setSub(si);
+        const saved = request.live ? 0 : Number(localStorage.getItem(resumeKey(request.key)) || 0);
+        const resumeAt = p.duration && saved > 30 && saved < p.duration - 60 ? saved - 5 : 0;
+        await startAt(resumeAt, ai, si, p);
+      } catch (e) {
+        const msg = (e as Error).message;
+        diag("relay.probe.error", msg);
+        setError(msg);
+        setLoading(false);
+        void sendDiag(`relay.probe: ${request.title}`);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      const v = video.current;
+      if (v) {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      }
+      void relayStop();
+    };
+  }, [request, startAt]);
+
+  /* ------------------------------------------------------------ subtitles polling */
+  useEffect(() => {
+    if (sub === null) return;
+    let since = 0;
+    let stop = false;
+    const id = sessionRef.current?.id;
+    const tick = async () => {
+      const sid = sessionRef.current?.id;
+      if (!sid || stop) return;
+      if (sid !== id) since = 0;
+      const r = await relaySubs(sid, since).catch(() => null);
+      if (r && sessionRef.current?.id === sid) {
+        cuesRef.current.push(...r.cues);
+        since = r.next;
+      }
+    };
+    const timer = window.setInterval(tick, 2000);
+    void tick();
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, [sub, loading]);
+
+  /* ------------------------------------------------------------ video events */
+  const onTime = () => {
+    const v = video.current;
+    const sess = sessionRef.current;
+    if (!v || !sess) return;
+    const abs = v.currentTime + sess.offset;
+    setNow(abs);
+    const cue = cuesRef.current.find((c) => c.start <= abs && abs < c.end);
+    setCueText(cue ? cue.text.replace(/<[^>]+>/g, "") : "");
+    if (!request.live && Math.floor(abs) % 10 === 0) localStorage.setItem(resumeKey(request.key), String(Math.floor(abs)));
+  };
+
+  const onVideoError = () => {
+    const v = video.current;
+    diag("relay.video.error", { code: v?.error?.code, message: v?.error?.message });
+    setError(v?.error?.code === 4 ? "Format vidéo non lisible par ce navigateur." : "Erreur de lecture (réseau ou relais).");
+    setLoading(false);
+    void sendDiag(`relay.video: ${request.title}`);
+  };
+
+  /* ------------------------------------------------------------ controls */
+  const showControls = () => {
+    setControls(true);
+    window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => !panel && setControls(false), 3500);
+  };
+
+  const togglePlay = () => {
+    const v = video.current;
+    if (!v) return;
+    if (v.paused) void v.play();
+    else v.pause();
+    showControls();
+  };
+
+  const seekTo = (t: number) => {
+    if (!probe || !duration) return;
+    const target = Math.min(Math.max(0, t), duration - 1);
+    const sess = sessionRef.current;
+    const v = video.current;
+    // Small jump forward inside what is already buffered: no need to restart the stream.
+    if (sess && v && target > now) {
+      const rel = target - sess.offset;
+      for (let i = 0; i < v.buffered.length; i++) {
+        if (rel >= v.buffered.start(i) && rel < v.buffered.end(i) - 1) {
+          v.currentTime = rel;
+          return;
+        }
+      }
+    }
+    void startAt(target, audio, sub, probe);
+  };
+
+  const chooseAudio = (i: number) => {
+    if (!probe || i === audio) return;
+    setAudio(i);
+    const lang = normLang(probe.audio[i]?.lang);
+    if (lang) {
+      prefs.current = { ...prefs.current, audio_lang: lang };
+      void setPrefs({ audio_lang: lang });
+    }
+    void startAt(now, i, sub, probe);
+  };
+
+  const chooseSub = (i: number | null) => {
+    if (!probe || i === sub) return;
+    setSub(i);
+    const lang = i === null ? "off" : normLang(probe.subs[i]?.lang) ?? prefs.current.subtitle_lang;
+    prefs.current = { ...prefs.current, subtitle_lang: lang };
+    void setPrefs({ subtitle_lang: lang });
+    void startAt(now, audio, i, probe);
+  };
+
+  const fullscreen = () => {
+    const el = wrap.current;
+    if (!el) return;
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void el.requestFullscreen?.().catch(() => undefined);
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (panel) setPanel(false);
+        else if (!document.fullscreenElement) onClose();
+      } else if (e.key === " ") {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key === "ArrowRight") seekTo(now + 10);
+      else if (e.key === "ArrowLeft") seekTo(now - 10);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
+
+  const audioList = useMemo(
+    () =>
+      (probe?.audio ?? []).map((t) => ({
+        ...t,
+        label: langLabel(t.lang, t.title),
+        detail: [t.codec?.toUpperCase(), channelsLabel(t.channels)].filter(Boolean).join(" · "),
+      })),
+    [probe],
+  );
+  const subList = useMemo(
+    () =>
+      (probe?.subs ?? []).map((t) => ({
+        ...t,
+        label: langLabel(t.lang, t.title),
+        detail: [t.forced ? "Forcés" : null, t.text ? null : "Image, non pris en charge"].filter(Boolean).join(" · "),
+      })),
+    [probe],
+  );
+
+  const shown = scrub ?? now;
+
+  return (
+    <div className="player relay" ref={wrap} onMouseMove={showControls} onTouchStart={showControls}>
+      <video
+        ref={video}
+        className="relay-video"
+        playsInline
+        onClick={togglePlay}
+        onTimeUpdate={onTime}
+        onPlaying={() => {
+          setPlaying(true);
+          setLoading(false);
+          showControls();
+        }}
+        onPause={() => setPlaying(false)}
+        onWaiting={() => setLoading(true)}
+        onCanPlay={() => setLoading(false)}
+        onError={onVideoError}
+      />
+      {cueText && <div className="relay-cue">{cueText}</div>}
+      {loading && !error && <div className="relay-spinner" aria-label="Chargement" />}
+
+      <div className={`relay-top ${controls ? "" : "hidden"}`}>
+        <button className="ghost" onClick={onClose}>← Retour</button>
+        <span className="player-title">{request.title}</span>
+        <button className="ghost" onClick={() => void sendDiag(`manual: ${request.title}`)}>🩺</button>
+      </div>
+
+      <div className={`relay-bar ${controls ? "" : "hidden"}`}>
+        {duration ? (
+          <input
+            type="range"
+            className="relay-seek"
+            min={0}
+            max={duration}
+            step={1}
+            value={shown}
+            onChange={(e) => setScrub(Number(e.target.value))}
+            onMouseUp={() => scrub !== null && (seekTo(scrub), setScrub(null))}
+            onTouchEnd={() => scrub !== null && (seekTo(scrub), setScrub(null))}
+            onKeyUp={() => scrub !== null && (seekTo(scrub), setScrub(null))}
+          />
+        ) : (
+          <div className="relay-live">● EN DIRECT</div>
+        )}
+        <div className="relay-buttons">
+          <button onClick={togglePlay} aria-label={playing ? "Pause" : "Lecture"}>{playing ? "❚❚" : "▶"}</button>
+          {duration ? (
+            <>
+              <button onClick={() => seekTo(now - 10)} aria-label="Reculer de 10 secondes">↺10</button>
+              <button onClick={() => seekTo(now + 30)} aria-label="Avancer de 30 secondes">30↻</button>
+            </>
+          ) : null}
+          <span className="relay-time">
+            {fmt(shown)}
+            {duration ? ` / ${fmt(duration)}` : ""}
+          </span>
+          <span className="spacer" />
+          {(audioList.length > 1 || subList.length > 0) && (
+            <button className="relay-tracks-btn" onClick={() => setPanel(true)}>Audio & sous-titres</button>
+          )}
+          <button onClick={fullscreen} aria-label="Plein écran">⛶</button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="toast error">
+          <div>{error}</div>
+          <div className="row-actions diag-actions">
+            <button className="ghost" onClick={() => probe && void startAt(now, audio, sub, probe)}>Réessayer</button>
+          </div>
+        </div>
+      )}
+
+      {panel && (
+        <div className="tracks-panel" onClick={() => setPanel(false)}>
+          <div className="tracks-card" onClick={(e) => e.stopPropagation()}>
+            <div>
+              <h4>Audio</h4>
+              {audioList.map((t) => (
+                <button key={t.index} className={t.index === audio ? "on" : ""} onClick={() => chooseAudio(t.index)}>
+                  <span>{t.label}</span>
+                  {t.detail && <small>{t.detail}</small>}
+                </button>
+              ))}
+            </div>
+            <div>
+              <h4>Sous-titres</h4>
+              <button className={sub === null ? "on" : ""} onClick={() => chooseSub(null)}>
+                <span>Désactivés</span>
+              </button>
+              {subList.map((t) => (
+                <button key={t.index} className={t.index === sub ? "on" : ""} disabled={!t.text} onClick={() => chooseSub(t.index)}>
+                  <span>{t.label}</span>
+                  {t.detail && <small>{t.detail}</small>}
+                </button>
+              ))}
+            </div>
+            <p className="hint">Ton choix est mémorisé et appliqué automatiquement aux prochaines vidéos.</p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

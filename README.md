@@ -69,3 +69,16 @@ npm run build
 GitHub Pages délivre automatiquement un certificat HTTPS, et Chrome bascule alors le site en HTTPS, ce qui bloque les flux HTTP. Sur IONOS :
 1. `npm run build`, puis copie le contenu de `dist/` (y compris `.htaccess`) dans le dossier du sous-domaine.
 2. Ne rattache **aucun certificat SSL** au sous-domaine dans IONOS, et vérifie qu'aucun certificat générique `*.lhib.io` ne le couvre.
+
+## Relais (son Dolby/DTS, pistes et sous-titres)
+Le fournisseur n'autorise pas le CORS sur les fichiers vidéo : le navigateur ne peut ni choisir les pistes ni décoder l'AC3/DTS.
+Le dossier `relay/` contient un petit service (Node + ffmpeg, Docker) qui :
+- lit le flux côté serveur (pas de CORS), copie la vidéo et convertit la piste audio choisie en AAC stéréo ;
+- extrait les sous-titres texte en WebVTT ;
+- n'accepte que les utilisateurs connectés à marazuliptv, et seulement vers les serveurs de leurs propres playlists.
+
+Installation sur une VM Ubuntu (ex. Oracle Cloud Always Free, ARM) :
+```bash
+curl -fsSL https://raw.githubusercontent.com/edjoulie/marazuliptv/main/relay/install.sh | bash
+```
+Puis renseigner `VITE_RELAY_URL=http://relay.lhib.io` dans `.env.production`.

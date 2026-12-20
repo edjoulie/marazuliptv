@@ -1,0 +1,10 @@
+services:
+  relay:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "80:8080"
+    environment:
+      SUPABASE_URL: https://zbauemaunmsrfugbcoud.supabase.co
+      SUPABASE_ANON_KEY: sb_publishable_xkZ_NFjZQvqMygHs0XnozQ_S5SJW3v-
+      ALLOWED_ORIGINS: http://tv.lhib.io

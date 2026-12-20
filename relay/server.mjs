@@ -1,0 +1,307 @@
+// marazuliptv relay
+// - Fetches IPTV streams server-side (no CORS problem in the browser)
+// - Copies the video, converts the selected audio track to AAC stereo (Dolby/DTS become playable)
+// - Extracts the selected text subtitle track as WebVTT cues
+// - Only for signed-in marazuliptv users, and only towards the hosts of their own playlists
+import http from "node:http";
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+
+const PORT = Number(process.env.PORT || 8080);
+const SB_URL = process.env.SUPABASE_URL;
+const SB_KEY = process.env.SUPABASE_ANON_KEY;
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "http://tv.lhib.io").split(",").map((s) => s.trim());
+const UA = process.env.STREAM_USER_AGENT || "VLC/3.0.20 LibVLC/3.0.20";
+const TEST_MODE = process.env.RELAY_TEST === "1"; // local tests only: skips Supabase auth
+
+const COPY_VIDEO = new Set(["h264", "hevc", "av1", "vp9"]);
+const TEXT_SUBS = new Set(["subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"]);
+
+/* ------------------------------------------------------------------ helpers */
+
+function cors(req, res) {
+  const origin = req.headers.origin;
+  if (origin && (ALLOWED_ORIGINS.includes(origin) || ALLOWED_ORIGINS.includes("*"))) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  }
+  res.setHeader("Access-Control-Allow-Headers", "authorization, content-type");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+}
+
+function json(res, status, body) {
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req) {
+  let data = "";
+  for await (const chunk of req) {
+    data += chunk;
+    if (data.length > 100_000) throw new Error("body too large");
+  }
+  return data ? JSON.parse(data) : {};
+}
+
+/* --------------------------------------------------------------------- auth */
+
+const authCache = new Map(); // token -> { userId, hosts:Set, exp }
+
+async function authenticate(req) {
+  if (TEST_MODE) return { userId: "test", hosts: null };
+  const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  const hit = authCache.get(token);
+  if (hit && hit.exp > Date.now()) return hit;
+  const headers = { apikey: SB_KEY, Authorization: `Bearer ${token}` };
+  const u = await fetch(`${SB_URL}/auth/v1/user`, { headers });
+  if (!u.ok) return null;
+  const user = await u.json();
+  const p = await fetch(`${SB_URL}/rest/v1/playlists?select=server,m3u_url`, { headers });
+  const rows = p.ok ? await p.json() : [];
+  const hosts = new Set();
+  for (const r of rows) {
+    for (const v of [r.server, r.m3u_url]) {
+      try {
+        if (v) hosts.add(new URL(/^https?:\/\//.test(v) ? v : `http://${v}`).host);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  const entry = { userId: user.id, hosts, exp: Date.now() + 5 * 60_000 };
+  authCache.set(token, entry);
+  return entry;
+}
+
+function allowedUrl(auth, url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (!/^https?:$/.test(u.protocol)) return false;
+  return auth.hosts === null || auth.hosts.has(u.host);
+}
+
+/* -------------------------------------------------------------------- probe */
+
+function run(cmd, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args);
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => p.kill("SIGKILL"), timeoutMs);
+    p.stdout.on("data", (d) => (out += d));
+    p.stderr.on("data", (d) => (err += d));
+    p.on("close", (code) => {
+      clearTimeout(timer);
+      code === 0 ? resolve(out) : reject(new Error(err.trim().split("\n").pop() || `exit ${code}`));
+    });
+  });
+}
+
+async function probe(url) {
+  const out = await run(
+    "ffprobe",
+    ["-v", "error", "-user_agent", UA, "-print_format", "json", "-show_format", "-show_streams", url],
+    25_000,
+  );
+  const info = JSON.parse(out);
+  const streams = info.streams || [];
+  const v = streams.find((s) => s.codec_type === "video" && !s.disposition?.attached_pic);
+  const audio = streams
+    .filter((s) => s.codec_type === "audio")
+    .map((s, i) => ({
+      index: i,
+      lang: s.tags?.language || null,
+      title: s.tags?.title || null,
+      codec: s.codec_name,
+      channels: s.channels,
+      default: !!s.disposition?.default,
+    }));
+  const subs = streams
+    .filter((s) => s.codec_type === "subtitle")
+    .map((s, i) => ({
+      index: i,
+      lang: s.tags?.language || null,
+      title: s.tags?.title || null,
+      codec: s.codec_name,
+      text: TEXT_SUBS.has(s.codec_name),
+      forced: !!s.disposition?.forced,
+    }));
+  const duration = Number(info.format?.duration);
+  return {
+    duration: Number.isFinite(duration) && duration > 0 ? duration : null,
+    video: v ? { codec: v.codec_name, width: v.width, height: v.height } : null,
+    audio,
+    subs,
+  };
+}
+
+/* ----------------------------------------------------------------- sessions */
+
+const sessions = new Map(); // id -> session
+const byUser = new Map(); // userId -> session id (one stream per user: IPTV accounts often allow a single connection)
+
+function parseVtt(session) {
+  // Consume complete cue blocks from the buffer.
+  const parts = session.vttBuf.split(/\r?\n\r?\n/);
+  session.vttBuf = parts.pop() ?? "";
+  for (const block of parts) {
+    const lines = block.split(/\r?\n/);
+    const i = lines.findIndex((l) => l.includes("-->"));
+    if (i < 0) continue;
+    const m = lines[i].match(/([\d:.]+)\s*-->\s*([\d:.]+)/);
+    if (!m) continue;
+    const toSec = (t) => t.split(":").reduce((acc, x) => acc * 60 + Number(x), 0);
+    const text = lines.slice(i + 1).join("\n").trim();
+    if (text) session.cues.push({ start: toSec(m[1]), end: toSec(m[2]), text });
+  }
+}
+
+function stopSession(id) {
+  const s = sessions.get(id);
+  if (!s) return;
+  try {
+    s.proc.kill("SIGKILL");
+  } catch {
+    /* ignore */
+  }
+  sessions.delete(id);
+  if (byUser.get(s.userId) === id) byUser.delete(s.userId);
+}
+
+/** Keyframe at or before `start`: where a copied (not re-encoded) video will actually begin. */
+async function keyframeBefore(url, start) {
+  if (!(start > 0)) return 0;
+  try {
+    const out = await run(
+      "ffprobe",
+      ["-v", "error", "-user_agent", UA, "-select_streams", "v:0", "-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-of", "csv=p=0", "-read_intervals", `${start}%+#1`, url],
+      15_000,
+    );
+    const k = parseFloat(out);
+    return Number.isFinite(k) && k <= start + 0.5 ? k : start;
+  } catch {
+    return start;
+  }
+}
+
+function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec = "h264" }) {
+  const previous = byUser.get(auth.userId);
+  if (previous) stopSession(previous);
+
+  const id = crypto.randomBytes(16).toString("hex");
+  const copy = COPY_VIDEO.has(videoCodec);
+  const args = ["-hide_banner", "-loglevel", "error", "-user_agent", UA];
+  if (/^https?:/.test(url)) args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5");
+  if (start > 0) args.push("-ss", String(start));
+  // Keep source timestamps: video starts on the keyframe before `start`, and the player reads
+  // the true position from the media itself (subtitles stay in sync).
+  args.push("-copyts", "-i", url);
+  // Output 1: fragmented MP4 (video copied when possible, audio -> AAC stereo)
+  args.push("-map", "0:v:0", "-map", `0:a:${Number(audio)}?`);
+  if (copy) {
+    args.push("-c:v", "copy");
+    if (videoCodec === "hevc") args.push("-tag:v", "hvc1");
+  } else {
+    args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p");
+  }
+  args.push("-c:a", "aac", "-b:a", "192k", "-ac", "2");
+  args.push("-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1");
+  // Output 2: subtitles as WebVTT on fd 3
+  if (sub !== null && sub !== undefined) {
+    args.push("-map", `0:s:${Number(sub)}`, "-c:s", "webvtt", "-f", "webvtt", "pipe:3");
+  }
+
+  const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe", "pipe"] });
+  const session = { id, userId: auth.userId, proc, cues: [], vttBuf: "", stderr: "", ended: false, reader: false, created: Date.now() };
+  proc.stderr.on("data", (d) => (session.stderr = (session.stderr + d).slice(-4000)));
+  proc.stdio[3]?.on("data", (d) => {
+    session.vttBuf += d.toString("utf8");
+    parseVtt(session);
+  });
+  proc.on("close", () => {
+    session.ended = true;
+    session.vttBuf += "\n\n";
+    parseVtt(session);
+  });
+  sessions.set(id, session);
+  byUser.set(auth.userId, id);
+  // Drop sessions nobody connected to.
+  setTimeout(() => {
+    if (sessions.get(id) && !session.reader) stopSession(id);
+  }, 60_000);
+  return session;
+}
+
+/* ------------------------------------------------------------------- server */
+
+const server = http.createServer(async (req, res) => {
+  cors(req, res);
+  if (req.method === "OPTIONS") return res.writeHead(204).end();
+  const url = new URL(req.url, "http://relay");
+
+  try {
+    if (url.pathname === "/health") return json(res, 200, { ok: true, sessions: sessions.size });
+
+    // Video and subtitles are addressed by an unguessable session id (a <video> tag cannot send headers).
+    const m = url.pathname.match(/^\/s\/([a-f0-9]{32})\/(video|subs)$/);
+    if (m && req.method === "GET") {
+      const s = sessions.get(m[1]);
+      if (!s) return json(res, 404, { error: "session inconnue ou expirée" });
+      if (m[2] === "subs") {
+        const since = Number(url.searchParams.get("since") || 0);
+        return json(res, 200, { cues: s.cues.slice(since), next: s.cues.length, done: s.ended });
+      }
+      if (s.reader) return json(res, 409, { error: "flux déjà lu" });
+      s.reader = true;
+      res.writeHead(200, { "Content-Type": "video/mp4", "Cache-Control": "no-store" });
+      s.proc.stdout.pipe(res);
+      s.proc.on("close", () => res.end());
+      res.on("close", () => {
+        try {
+          s.proc.kill("SIGKILL");
+        } catch {
+          /* ignore */
+        }
+        setTimeout(() => sessions.get(s.id) === s && stopSession(s.id), 30 * 60_000);
+      });
+      return;
+    }
+
+    if (req.method !== "POST") return json(res, 404, { error: "not found" });
+    const auth = await authenticate(req);
+    if (!auth) return json(res, 401, { error: "non connecté" });
+    const body = await readBody(req);
+    if (!allowedUrl(auth, body.url)) return json(res, 403, { error: "hôte non autorisé (pas dans tes playlists)" });
+
+    if (url.pathname === "/probe") {
+      try {
+        return json(res, 200, await probe(body.url));
+      } catch (e) {
+        return json(res, 502, { error: `analyse impossible : ${e.message}` });
+      }
+    }
+    if (url.pathname === "/session") {
+      const start = Math.max(0, Number(body.start) || 0);
+      const copy = COPY_VIDEO.has(body.videoCodec || "h264");
+      // Re-encoded video starts exactly at `start`; copied video starts on the previous keyframe.
+      const offset = copy ? await keyframeBefore(body.url, start) : start;
+      const s = startSession(auth, { ...body, start });
+      return json(res, 200, { id: s.id, offset });
+    }
+    if (url.pathname === "/stop") {
+      const id = byUser.get(auth.userId);
+      if (id) stopSession(id);
+      return json(res, 200, { ok: true });
+    }
+    return json(res, 404, { error: "not found" });
+  } catch (e) {
+    return json(res, 500, { error: e.message });
+  }
+});
+
+server.listen(PORT, () => console.log(`relay listening on :${PORT}${TEST_MODE ? " (TEST MODE, no auth)" : ""}`));

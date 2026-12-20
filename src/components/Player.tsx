@@ -3,6 +3,8 @@ import { getPrefs, setPrefs } from "../lib/store";
 import { langLabel, normLang } from "../lib/lang";
 import type { TrackPrefs } from "../lib/types";
 import { diag, diagText, redact, sendDiag } from "../lib/diag";
+import { RELAY_URL } from "../lib/relay";
+import RelayPlayer from "./RelayPlayer";
 
 export interface PlayRequest {
   key: string;
@@ -49,7 +51,7 @@ function pickSubtitle(subs: MoviTrack[], prefs: TrackPrefs): number | null {
   return (same.find((s) => !isForced(s)) ?? same[0])?.id ?? null;
 }
 
-export default function Player({ request, onClose }: { request: PlayRequest; onClose: () => void }) {
+function DirectPlayer({ request, onClose }: { request: PlayRequest; onClose: () => void }) {
   const host = useRef<HTMLDivElement>(null);
   const elRef = useRef<MoviEl | null>(null);
   const prefsRef = useRef<TrackPrefs>({ audio_lang: null, subtitle_lang: null });
@@ -330,4 +332,8 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
       )}
     </div>
   );
+}
+
+export default function Player(props: { request: PlayRequest; onClose: () => void }) {
+  return RELAY_URL ? <RelayPlayer {...props} /> : <DirectPlayer {...props} />;
 }
