@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getPrefs, setPrefs } from "../lib/store";
 import { langLabel, normLang } from "../lib/lang";
 import type { TrackPrefs } from "../lib/types";
+import { diag, diagText, redact, sendDiag } from "../lib/diag";
 
 export interface PlayRequest {
   key: string;
@@ -59,6 +60,21 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
   const [panel, setPanel] = useState(false);
   const [native, setNative] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [report, setReport] = useState<"idle" | "sending" | "sent" | "copied">("idle");
+
+  const sendReport = async () => {
+    setReport("sending");
+    const ok = await sendDiag(`manual: ${request.title}`);
+    setReport(ok ? "sent" : "idle");
+  };
+  const copyReport = async () => {
+    try {
+      await navigator.clipboard.writeText(diagText());
+      setReport("copied");
+    } catch {
+      setReport("idle");
+    }
+  };
 
   const readTracks = useCallback(async () => {
     const core = elRef.current?.player;
@@ -95,6 +111,20 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
   useEffect(() => {
     let cancelled = false;
     getPrefs().then((p) => (prefsRef.current = p));
+    diag("play.start", { url: request.url, live: !!request.live, section: request.section });
+    // Probe: does the server answer a small range request from the browser (CORS, status, type)?
+    fetch(request.url, { headers: { Range: "bytes=0-1023" }, referrerPolicy: "no-referrer" })
+      .then((r) =>
+        diag("probe", {
+          status: r.status,
+          type: r.headers.get("content-type"),
+          range: r.headers.get("content-range"),
+          acceptRanges: r.headers.get("accept-ranges"),
+          redirected: r.redirected,
+          finalUrl: r.url,
+        }),
+      )
+      .catch((e) => diag("probe.failed", { error: String(e), hint: "CORS refusé, serveur injoignable ou redirection bloquée" }));
     loadMovi()
       .then(() => {
         if (cancelled || !host.current) return;
@@ -115,11 +145,25 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
         }
         el.style.width = "100%";
         el.style.height = "100%";
-        el.addEventListener("trackschange", () => void readTracks());
-        el.addEventListener("nativefallback", () => setNative(true));
+        el.addEventListener("trackschange", () => {
+          diag("trackschange", {
+            audio: el.player?.getAudioTracks().map((t) => [t.id, t.language, t.label, t.codec, t.channels]),
+            subs: el.player?.getSubtitleTracks().map((t) => [t.id, t.language, t.label, t.subtitleType]),
+          });
+          void readTracks();
+        });
+        el.addEventListener("nativefallback", (e) => {
+          diag("nativefallback", (e as CustomEvent).detail);
+          setNative(true);
+        });
+        for (const ev of ["loadedmetadata", "canplay", "playing", "waiting", "stalled", "linearmode", "smoothwarning", "statechange", "errordisplay", "ended"]) {
+          el.addEventListener(ev, (e) => diag(`movi.${ev}`, (e as CustomEvent).detail));
+        }
         el.addEventListener("error", (e) => {
           const d = (e as unknown as CustomEvent).detail;
-          setError(typeof d === "string" ? d : d?.message ?? "Lecture impossible");
+          diag("movi.error", d);
+          setError(redact(typeof d === "string" ? d : d?.message ?? "Lecture impossible"));
+          void sendDiag(`error: ${request.title}`).then((ok) => setReport(ok ? "sent" : "idle"));
         });
         host.current.appendChild(el);
         elRef.current = el;
@@ -171,6 +215,9 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
       <div className="player-top">
         <button className="ghost" onClick={onClose}>← Retour</button>
         <span className="player-title">{request.title}</span>
+        <button className="ghost" onClick={sendReport} title="Envoyer le journal technique">
+          {report === "sent" ? "✓ Envoyé" : "🩺 Diagnostic"}
+        </button>
         {hasTracks && (
           <button className="primary" onClick={() => setPanel((p) => !p)}>
             🗣 Audio & sous-titres
@@ -183,7 +230,17 @@ export default function Player({ request, onClose }: { request: PlayRequest; onC
           Mode compatibilité : le serveur n'autorise pas la lecture avancée (CORS). Le choix des pistes peut être limité.
         </div>
       )}
-      {error && <div className="toast error">{error}</div>}
+      {error && (
+        <div className="toast error">
+          <div>{error}</div>
+          <div className="row-actions diag-actions">
+            <button className="ghost" onClick={sendReport} disabled={report === "sending"}>
+              {report === "sent" ? "✓ Diagnostic envoyé" : report === "sending" ? "Envoi…" : "Envoyer le diagnostic"}
+            </button>
+            <button className="ghost" onClick={copyReport}>{report === "copied" ? "✓ Copié" : "Copier"}</button>
+          </div>
+        </div>
+      )}
       {panel && (
         <div className="tracks-panel" onClick={() => setPanel(false)}>
           <div className="tracks-card" onClick={(e) => e.stopPropagation()}>
