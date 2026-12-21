@@ -23,6 +23,8 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
   const video = useRef<HTMLVideoElement>(null);
   const prefs = useRef<TrackPrefs>({ audio_lang: null, subtitle_lang: null });
   const sessionRef = useRef<{ id: string; offset: number } | null>(null);
+  /** URL réellement lue (pour une chaîne, .ts si le fournisseur refuse le .m3u8). */
+  const srcUrl = useRef(request.url);
   const seekTimer = useRef<number | undefined>(undefined);
   const pendingSeek = useRef<number | null>(null);
   const cuesRef = useRef<Cue[]>([]);
@@ -104,7 +106,7 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
       cuesRef.current = [];
       setCueText("");
       try {
-        const sess = await relaySession({ url: request.url, audio: a, sub: s, start: Math.max(0, Math.floor(t)), videoCodec: p.video?.codec });
+        const sess = await relaySession({ url: srcUrl.current, audio: a, sub: s, start: Math.max(0, Math.floor(t)), videoCodec: p.video?.codec });
         if (seq !== startSeq.current) return; // a newer request replaced this one
         diag("relay.session", { start: t, offset: sess.offset, audio: a, sub: s });
         sessionRef.current = sess;
@@ -137,7 +139,17 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
       diag("play.start", { url: request.url, via: "relay", live: !!request.live });
       prefs.current = await getPrefs();
       try {
-        const p = await relayProbe(request.url);
+        let p: ProbeResult;
+        try {
+          p = await relayProbe(srcUrl.current);
+        } catch (e) {
+          // Chaînes : beaucoup de fournisseurs n'autorisent que le format MPEG-TS (.ts), pas le HLS (.m3u8).
+          const alt = altLiveUrl(srcUrl.current);
+          if (!request.live || !alt || !/4\d\d|4XX/i.test((e as Error).message)) throw e;
+          diag("relay.live.fallback", redact(alt));
+          srcUrl.current = alt;
+          p = await relayProbe(alt);
+        }
         if (cancelled) return;
         diag("relay.probe", p);
         setProbe(p);
@@ -640,6 +652,13 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
       )}
     </div>
   );
+}
+
+/** .m3u8 <-> .ts pour une chaîne Xtream (/live/user/pass/id.ext). */
+function altLiveUrl(url: string): string | null {
+  if (/\/live\/[^/]+\/[^/]+\/\d+\.m3u8(\?|$)/.test(url)) return url.replace(/\.m3u8(\?|$)/, ".ts$1");
+  if (/\/live\/[^/]+\/[^/]+\/\d+\.ts(\?|$)/.test(url)) return url.replace(/\.ts(\?|$)/, ".m3u8$1");
+  return null;
 }
 
 /** Message lisible, sans URL (les URL IPTV contiennent les identifiants). */

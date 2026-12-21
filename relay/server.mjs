@@ -342,6 +342,9 @@ const server = http.createServer(async (req, res) => {
     if (!allowedUrl(auth, body.url)) return json(res, 403, { error: "hôte non autorisé (pas dans tes playlists)" });
 
     if (url.pathname === "/probe") {
+      // Une seule connexion IPTV à la fois : on ferme un flux encore ouvert avant d'analyser le suivant.
+      const previous = byUser.get(auth.userId);
+      if (previous) await stopSession(previous);
       try {
         return json(res, 200, await probe(body.url));
       } catch (e) {

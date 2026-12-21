@@ -70,7 +70,7 @@ export async function loadXtreamCatalog(p: Playlist): Promise<Catalog> {
       name: str(s.name) ?? "",
       image: str(s.stream_icon) || undefined,
       categoryId: `live:${s.category_id}`,
-      url: `${server}/live/${u}/${pw}/${s.stream_id}.m3u8`,
+      url: `${server}/live/${u}/${pw}/${s.stream_id}.ts`,
     })),
     ...arr(vs).map((s) => ({
       key: `movie:${s.stream_id}`,
