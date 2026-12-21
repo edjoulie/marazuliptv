@@ -159,7 +159,7 @@ function parseVtt(session) {
     if (!m) continue;
     const toSec = (t) => t.split(":").reduce((acc, x) => acc * 60 + Number(x), 0);
     const text = lines.slice(i + 1).join("\n").trim();
-    if (text) session.cues.push({ start: toSec(m[1]) + session.offset, end: toSec(m[2]) + session.offset, text });
+    if (text) session.cues.push({ start: toSec(m[1]) + session.cueShift, end: toSec(m[2]) + session.cueShift, text });
   }
 }
 
@@ -195,31 +195,47 @@ function killAndWait(proc) {
   });
 }
 
-/** Keyframe at or before `start`: where a copied (not re-encoded) video will actually begin. */
-async function keyframeBefore(url, start) {
-  if (!(start > 0)) return 0;
+/**
+ * Where a copied-video stream really starts when seeking to `start`.
+ * ffmpeg does not always land on the keyframe just before `start` (it can pick the one before),
+ * so we ask ffmpeg itself, with the exact same seek options as the real stream, and read the
+ * first timestamps it outputs. Returns the time (s) that maps to 0 in the produced MP4.
+ */
+async function seekProbe(url, start, audio) {
   try {
     const out = await run(
-      "ffprobe",
-      ["-v", "error", "-user_agent", UA, "-select_streams", "v:0", "-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-of", "csv=p=0", "-read_intervals", `${start}%+#1`, url],
-      15_000,
+      "ffmpeg",
+      ["-hide_banner", "-loglevel", "error", "-user_agent", UA, "-ss", String(start), "-noaccurate_seek", "-copyts", "-i", url,
+        "-map", "0:v:0", "-map", `0:a:${Number(audio)}?`, "-c", "copy", "-frames:v", "1", "-f", "framecrc", "-"],
+      20_000,
     );
-    const k = parseFloat(out);
-    return Number.isFinite(k) && k <= start + 0.5 ? k : start;
+    const tb = new Map();
+    let min = Infinity;
+    for (const line of out.split("\n")) {
+      const t = line.match(/^#tb (\d+): (\d+)\/(\d+)/);
+      if (t) tb.set(t[1], Number(t[2]) / Number(t[3]));
+      const f = line.match(/^(\d+),\s*(-?\d+),\s*(-?\d+)/);
+      if (f && tb.has(f[1])) min = Math.min(min, Number(f[2]) * tb.get(f[1]));
+    }
+    return Number.isFinite(min) ? min : null;
   } catch {
-    return start;
+    return null;
   }
 }
 
-function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec = "h264" }, offset = start) {
+function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec = "h264" }, offset = start, absolute = false) {
   const id = crypto.randomBytes(16).toString("hex");
   const copy = COPY_VIDEO.has(videoCodec);
   const args = ["-hide_banner", "-loglevel", "error", "-user_agent", UA];
   if (/^https?:/.test(url)) args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5");
-  if (start > 0) args.push("-ss", String(start));
-  // Output timestamps start at 0 = `offset` (keyframe before `start` when video is copied).
-  // Subtitle cues are shifted back to absolute time with that same offset (see parseVtt).
-  args.push("-i", url);
+  if (absolute) {
+    // Copied video: start where the demuxer lands (a keyframe) for audio AND subtitles too,
+    // keep source timestamps; the MP4 starts at `offset`, subtitles stay in absolute time.
+    args.push("-ss", String(start), "-noaccurate_seek", "-copyts", "-i", url);
+  } else {
+    if (start > 0) args.push("-ss", String(start));
+    args.push("-i", url);
+  }
   // Output 1: fragmented MP4 (video copied when possible, audio -> AAC stereo)
   args.push("-map", "0:v:0", "-map", `0:a:${Number(audio)}?`);
   if (copy) {
@@ -235,7 +251,7 @@ function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec 
     args.push("-map", `0:s:${Number(sub)}`, "-c:s", "webvtt", "-f", "webvtt", "pipe:3");
   }
 
-  const session = { id, userId: auth.userId, args, offset, proc: null, cues: [], vttBuf: "", stderr: "", ended: false, reader: null, created: Date.now() };
+  const session = { id, userId: auth.userId, args, offset, cueShift: absolute ? 0 : offset, proc: null, cues: [], vttBuf: "", stderr: "", ended: false, reader: null, created: Date.now() };
   spawnFfmpeg(session);
   sessions.set(id, session);
   byUser.set(auth.userId, id);
@@ -339,11 +355,16 @@ const server = http.createServer(async (req, res) => {
       // One IPTV connection at a time: close the previous stream before probing/opening the next one.
       const previous = byUser.get(auth.userId);
       if (previous) await stopSession(previous);
-      const offset = copy ? await keyframeBefore(body.url, start) : start;
-      // Copied video can only begin on a keyframe. Start audio and subtitles there too
-      // (0.1 s after, so the seek lands on that very keyframe): picture and sound stay in sync.
-      const seekAt = copy && offset > 0 && offset < start ? offset + 0.1 : start;
-      const s = startSession(auth, { ...body, start: seekAt }, offset);
+      let offset = start;
+      let absolute = false;
+      if (copy && start > 0) {
+        const z = await seekProbe(body.url, start, body.audio ?? 0);
+        if (z !== null && z <= start + 1) {
+          offset = Math.max(0, z);
+          absolute = true;
+        }
+      }
+      const s = startSession(auth, { ...body, start }, offset, absolute);
       return json(res, 200, { id: s.id, offset });
     }
     if (url.pathname === "/stop") {
