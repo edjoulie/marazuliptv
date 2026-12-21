@@ -271,3 +271,5 @@ html, body { max-width: 100%; overflow-x: hidden; }
 .tracks-card.list-picker .cat-tools button { width: auto; text-align: center; padding: 0.5rem 1rem; background: rgba(109,109,110,0.5); color: #fff; font-weight: 600; }
 .tracks-card.list-picker .cat-tools button:disabled { opacity: 0.5; }
 .tracks-card.list-picker .cat-list .icon, .tracks-card.list-picker .rename .icon { width: auto; padding: 0.25rem 0.45rem; color: #fff; }
+
+.compat-badge { font-size: 0.75rem; color: #ffd27a; border: 1px solid #ffd27a88; border-radius: 4px; padding: 0.15rem 0.45rem; white-space: nowrap; }

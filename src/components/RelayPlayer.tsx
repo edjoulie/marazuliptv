@@ -25,6 +25,9 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
   const sessionRef = useRef<{ id: string; offset: number } | null>(null);
   /** URL réellement lue (pour une chaîne, .ts si le fournisseur refuse le .m3u8). */
   const srcUrl = useRef(request.url);
+  /** Mode compatibilité : le relais réencode la vidéo (entrelacée, 10 bits, HEVC…). */
+  const transcode = useRef(false);
+  const [compat, setCompat] = useState(false);
   const seekTimer = useRef<number | undefined>(undefined);
   const pendingSeek = useRef<number | null>(null);
   const cuesRef = useRef<Cue[]>([]);
@@ -106,7 +109,7 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
       cuesRef.current = [];
       setCueText("");
       try {
-        const sess = await relaySession({ url: srcUrl.current, audio: a, sub: s, start: Math.max(0, Math.floor(t)), videoCodec: p.video?.codec });
+        const sess = await relaySession({ url: srcUrl.current, audio: a, sub: s, start: Math.max(0, Math.floor(t)), videoCodec: p.video?.codec, transcode: transcode.current });
         if (seq !== startSeq.current) return; // a newer request replaced this one
         diag("relay.session", { start: t, offset: sess.offset, audio: a, sub: s });
         sessionRef.current = sess;
@@ -149,6 +152,13 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
           diag("relay.live.fallback", redact(alt));
           srcUrl.current = alt;
           p = await relayProbe(alt);
+        }
+        // Vidéo que Chrome ne sait pas décoder : on passe d'office en mode compatibilité.
+        const vi = p.video;
+        if (vi && needsTranscode(vi)) {
+          transcode.current = true;
+          setCompat(true);
+          diag("relay.transcode", { reason: "probe", codec: vi.codec, fieldOrder: vi.fieldOrder, pixFmt: vi.pixFmt });
         }
         if (cancelled) return;
         diag("relay.probe", p);
@@ -230,6 +240,14 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
   const onVideoError = () => {
     const v = video.current;
     diag("relay.video.error", { code: v?.error?.code, message: v?.error?.message });
+    // Erreur de décodage ou format refusé : on réessaie une fois en mode compatibilité (réencodage).
+    if (probe && !transcode.current && (v?.error?.code === 3 || v?.error?.code === 4)) {
+      transcode.current = true;
+      setCompat(true);
+      diag("relay.transcode", { reason: "error", code: v?.error?.code });
+      void startAt(request.live ? 0 : nowRef.current, audio, sub, probe);
+      return;
+    }
     setError(v?.error?.code === 4 ? "Format vidéo non lisible par ce navigateur." : "Erreur de lecture (réseau ou relais).");
     setLoading(false);
     void sendDiag(`relay.video: ${request.title}`);
@@ -472,6 +490,7 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
           {(audioList.length > 1 || subList.length > 0) && (
             <button className="relay-tracks-btn" onClick={openPanel}>Audio & sous-titres</button>
           )}
+          {compat && <span className="compat-badge" title="La vidéo est réencodée par le relais pour être lisible ici (qualité 720p max).">Mode compatibilité</span>}
           {sub !== null && (
             <button className="relay-tracks-btn" onClick={() => setStylePanel(true)} aria-label="Réglages des sous-titres">
               Aa{subDelay ? ` ${subDelay > 0 ? "+" : ""}${subDelay.toFixed(1)}s` : ""}
@@ -652,6 +671,16 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
       )}
     </div>
   );
+}
+
+/** Entrelacé (TV en 1080i) ou 10 bits en H.264 : non décodable par Chrome. */
+function needsTranscode(v: { codec: string; fieldOrder?: string | null; pixFmt?: string | null }): boolean {
+  const interlaced = !!v.fieldOrder && !/^(progressive|unknown)$/.test(v.fieldOrder);
+  const tenBitH264 = v.codec === "h264" && !!v.pixFmt && /10|12/.test(v.pixFmt);
+  // HEVC (H.265) : lisible seulement si ce navigateur / cet appareil le décode (souvent pas sous Linux).
+  const hevcUnsupported = v.codec === "hevc" && !document.createElement("video").canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"');
+  const other = !["h264", "hevc"].includes(v.codec) && !document.createElement("video").canPlayType(`video/mp4; codecs="${v.codec === "av1" ? "av01.0.08M.08" : v.codec}"`);
+  return interlaced || tenBitH264 || hevcUnsupported || other;
 }
 
 /** .m3u8 <-> .ts pour une chaîne Xtream (/live/user/pass/id.ext). */

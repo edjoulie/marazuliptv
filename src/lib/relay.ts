@@ -15,7 +15,7 @@ export interface RelayTrack {
 
 export interface ProbeResult {
   duration: number | null;
-  video: { codec: string; width: number; height: number } | null;
+  video: { codec: string; width: number; height: number; fieldOrder?: string | null; pixFmt?: string | null } | null;
   audio: RelayTrack[];
   subs: RelayTrack[];
 }
@@ -46,7 +46,7 @@ async function call<T>(path: string, body: unknown): Promise<T> {
 
 export const relayProbe = (url: string) => call<ProbeResult>("/probe", { url });
 
-export const relaySession = (p: { url: string; audio: number; sub: number | null; start: number; videoCodec?: string }) =>
+export const relaySession = (p: { url: string; audio: number; sub: number | null; start: number; videoCodec?: string; transcode?: boolean }) =>
   call<{ id: string; offset: number }>("/session", p);
 
 export const relayStop = () => call<{ ok: boolean }>("/stop", {}).catch(() => undefined);
