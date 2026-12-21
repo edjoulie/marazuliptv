@@ -9,7 +9,7 @@ interface Props {
   item: Item;
   onClose: () => void;
   onPlay: (req: PlayRequest) => void;
-  favorite: { on: boolean; toggle: () => void };
+  lists: { count: number; open: () => void };
 }
 
 let v = 0;
@@ -17,14 +17,13 @@ subscribe(() => {
   v++;
 });
 
-export default function Detail({ playlist, item, onClose, onPlay, favorite }: Props) {
+export default function Detail({ playlist, item, onClose, onPlay, lists }: Props) {
   const [info, setInfo] = useState<RichInfo>({});
   const [episodes, setEpisodes] = useState<PlayRequest[] | null>(null);
   const [epMeta, setEpMeta] = useState<Map<string, { season: number; num: number; plot?: string; duration?: string; title: string }>>(new Map());
   const [season, setSeason] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [trailer, setTrailer] = useState(false);
-  const [fav, setFav] = useState(favorite.on);
   useSyncExternalStore(subscribe, () => v, () => v);
 
   useEffect(() => {
@@ -103,14 +102,8 @@ export default function Detail({ playlist, item, onClose, onPlay, favorite }: Pr
                   ▶ {epMeta.get(nextUp.key) ? `S${epMeta.get(nextUp.key)!.season} E${epMeta.get(nextUp.key)!.num}` : "Lecture"}
                 </button>
               )}
-              <button
-                className="ghost"
-                onClick={() => {
-                  favorite.toggle();
-                  setFav((f) => !f);
-                }}
-              >
-                {fav ? "✓ Ma liste" : "+ Ma liste"}
+              <button className="ghost" onClick={lists.open}>
+                {lists.count ? `✓ Dans ${lists.count} liste${lists.count > 1 ? "s" : ""}` : "+ Listes"}
               </button>
               {info.trailer && (
                 <button className="ghost" onClick={() => setTrailer(true)}>

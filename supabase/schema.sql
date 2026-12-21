@@ -99,3 +99,30 @@ create policy "own playlist prefs" on public.playlist_prefs for all to authentic
 revoke all on public.watch_history from anon;
 revoke all on public.favorites from anon;
 revoke all on public.playlist_prefs from anon;
+
+-- ---------------------------------------------------------------- v3 : listes nommées (Ma liste, Enfants…)
+create table if not exists public.lists (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  playlist_id uuid not null references public.playlists (id) on delete cascade,
+  name text not null check (char_length(name) between 1 and 40),
+  position int not null default 0,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.list_items (
+  list_id uuid not null references public.lists (id) on delete cascade,
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  key text not null,
+  item jsonb not null,
+  created_at timestamptz not null default now(),
+  primary key (list_id, key)
+);
+alter table public.lists enable row level security;
+alter table public.list_items enable row level security;
+create policy "own lists" on public.lists for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+create policy "own list items" on public.list_items for all to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id and exists (select 1 from public.lists l where l.id = list_id and l.user_id = (select auth.uid())));
+revoke all on public.lists from anon;
+revoke all on public.list_items from anon;

@@ -5,24 +5,25 @@ import { CorsError, loadSeriesEpisodes, loadShortEpg } from "../lib/xtream";
 import {
   clearHistory,
   findHistory,
-  getFavorites,
   getHistory,
+  getLists,
   getPlaylistPrefs,
-  isFavorite,
   isFinished,
+  listsContaining,
   loadLibrary,
   recordPlay,
   removeHistory,
   savePlaylistPrefs,
   savePosition,
+  setInList,
   subscribe,
-  toggleFavorite,
   type HistoryEntry,
 } from "../lib/library";
 import { RELAY_URL } from "../lib/relay";
 import Row from "../components/Row";
 import Detail from "../components/Detail";
 import Categories from "../components/Categories";
+import { ListManager, ListPicker } from "../components/Lists";
 import Player, { type PlayRequest } from "../components/Player";
 
 const TABS: { id: Section; label: string }[] = [
@@ -74,6 +75,8 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
   const [play, setPlay] = useState<PlayRequest | null>(null);
   const [ask, setAsk] = useState<{ req: PlayRequest; entry: HistoryEntry } | null>(null);
   const [managing, setManaging] = useState(false);
+  const [managingLists, setManagingLists] = useState(false);
+  const [picking, setPicking] = useState<Item | null>(null);
   const [relayDown, setRelayDown] = useState(false);
 
   // Re-rendu dès que l'historique, Ma liste ou les catégories changent (ici ou après chargement).
@@ -197,7 +200,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const history = useMemo(() => getHistory(playlist.id).filter((h) => !(h.section === "movie" && isFinished(h))), [playlist.id, version]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const favs = useMemo(() => getFavorites(playlist.id), [playlist.id, version]);
+  const userLists = useMemo(() => getLists(playlist.id), [playlist.id, version]);
 
   const loadEpg = useCallback(
     () => (play?.streamId && playlist.kind === "xtream" ? loadShortEpg(playlist, play.streamId) : Promise.resolve([])),
@@ -250,6 +253,9 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
         <button className="ghost small" onClick={() => setManaging(true)} title="Masquer ou épingler des catégories">
           Catégories
         </button>
+        <button className="ghost small" onClick={() => setManagingLists(true)} title="Créer, renommer, supprimer des listes">
+          Listes
+        </button>
         <input className="search" type="search" placeholder="Rechercher films, séries, chaînes…" value={query} onChange={(e) => setQuery(e.target.value)} />
       </nav>
 
@@ -292,9 +298,20 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
         />
       )}
 
-      {!query && favs.length > 0 && (
-        <Row title="Ma liste" items={favs} onOpen={open} onRemove={(it) => toggleFavorite(playlist.id, it)} removeLabel="Retirer de Ma liste" />
-      )}
+      {!query &&
+        userLists
+          .filter((l) => l.items.length > 0)
+          .map((l) => (
+            <Row
+              key={l.id}
+              title={l.name}
+              items={l.items}
+              onOpen={open}
+              onRemove={(it) => setInList(playlist.id, l.id, it, false)}
+              removeLabel={`Retirer de « ${l.name} »`}
+              action={{ label: "Gérer", run: () => setManagingLists(true) }}
+            />
+          ))}
 
       {rows.slice(0, rowsShown).map((r) => (
         <Row key={r.id} title={r.name} items={r.items} onOpen={open} />
@@ -314,7 +331,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
           item={selected}
           onClose={() => setSelected(null)}
           onPlay={(req) => startPlay(req)}
-          favorite={{ on: isFavorite(playlist.id, selected.key), toggle: () => toggleFavorite(playlist.id, selected) }}
+          lists={{ count: listsContaining(playlist.id, selected.key).length, open: () => setPicking(selected) }}
         />
       )}
 
@@ -361,16 +378,20 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
           favorite={
             play.live
               ? {
-                  on: isFavorite(playlist.id, play.key),
+                  on: listsContaining(playlist.id, play.key).length > 0,
                   toggle: () => {
                     const it = catalog.items.find((i) => i.key === play.key);
-                    if (it) toggleFavorite(playlist.id, it);
+                    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+                    if (it) setPicking(it);
                   },
                 }
               : undefined
           }
         />
       )}
+
+      {picking && <ListPicker playlistId={playlist.id} item={picking} onClose={() => setPicking(null)} />}
+      {managingLists && <ListManager playlistId={playlist.id} onClose={() => setManagingLists(false)} />}
     </main>
   );
 }

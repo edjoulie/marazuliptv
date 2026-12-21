@@ -417,7 +417,7 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
           )}
         </div>
         {favorite && (
-          <button className="ghost fav-btn" onClick={favorite.toggle} aria-pressed={favorite.on} title={favorite.on ? "Retirer de Ma liste" : "Ajouter à Ma liste"}>
+          <button className="ghost fav-btn" onClick={favorite.toggle} aria-pressed={favorite.on} title="Ajouter à une liste">
             {favorite.on ? "★" : "☆"}
           </button>
         )}

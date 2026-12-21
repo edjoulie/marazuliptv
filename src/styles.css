@@ -258,3 +258,16 @@ html, body { max-width: 100%; overflow-x: hidden; }
 .card-title { padding-bottom: 0.75rem; }
 .cat-list input[type="checkbox"] { width: 18px; height: 18px; flex: 0 0 auto; padding: 0; margin: 0; accent-color: var(--red); }
 .tracks-actions.static { background: none; padding: 0; }
+
+/* listes */
+.modal.center.top { z-index: 70; }
+.list-picker { width: min(440px, 94vw); display: grid; gap: 0.8rem; }
+.list-picker h4 { margin: 0; }
+.list-picker .cat-list { max-height: 40vh; }
+.list-picker .rename { flex: 1; display: flex; gap: 0.3rem; }
+.list-picker .rename input { flex: 1; padding: 0.3rem 0.5rem; }
+.list-picker { grid-template-columns: 1fr; }
+.list-picker .cat-tools input { font-size: 1rem; padding: 0.5rem 0.7rem; margin: 0; }
+.tracks-card.list-picker .cat-tools button { width: auto; text-align: center; padding: 0.5rem 1rem; background: rgba(109,109,110,0.5); color: #fff; font-weight: 600; }
+.tracks-card.list-picker .cat-tools button:disabled { opacity: 0.5; }
+.tracks-card.list-picker .cat-list .icon, .tracks-card.list-picker .rename .icon { width: auto; padding: 0.25rem 0.45rem; color: #fff; }
