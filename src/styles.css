@@ -273,3 +273,5 @@ html, body { max-width: 100%; overflow-x: hidden; }
 .tracks-card.list-picker .cat-list .icon, .tracks-card.list-picker .rename .icon { width: auto; padding: 0.25rem 0.45rem; color: #fff; }
 
 .compat-badge { font-size: 0.75rem; color: #ffd27a; border: 1px solid #ffd27a88; border-radius: 4px; padding: 0.15rem 0.45rem; white-space: nowrap; }
+
+.unmute-btn { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 6; font-size: 1.2rem; font-weight: 700; padding: 0.9rem 1.6rem; border-radius: 999px; border: 0; background: #fff; color: #000; box-shadow: 0 4px 24px #000a; }

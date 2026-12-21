@@ -28,6 +28,15 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
   /** Mode compatibilité : le relais réencode la vidéo (entrelacée, 10 bits, HEVC…). */
   const transcode = useRef(false);
   const [compat, setCompat] = useState(false);
+  /** Le navigateur a imposé le muet (lecture relancée sans clic) : on propose de réactiver le son. */
+  const [mutedByBrowser, setMutedByBrowser] = useState(false);
+  const unmute = () => {
+    const v = video.current;
+    if (!v) return;
+    v.muted = false;
+    setMutedByBrowser(false);
+    void v.play().catch(() => undefined);
+  };
   const seekTimer = useRef<number | undefined>(undefined);
   const pendingSeek = useRef<number | null>(null);
   const cuesRef = useRef<Cue[]>([]);
@@ -116,8 +125,14 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
         setNow(sess.offset);
         const v = video.current!;
         v.src = relayVideoUrl(sess.id);
-        await v.play().catch(() => {
+        v.muted = false;
+        setMutedByBrowser(false);
+        await v.play().catch((err: Error) => {
+          // Seul un blocage de la lecture automatique justifie de couper le son ;
+          // les autres échecs (flux remplacé, erreur de décodage…) sont gérés ailleurs.
+          if (err.name !== "NotAllowedError") throw err;
           v.muted = true;
+          setMutedByBrowser(true);
           diag("relay.autoplay-muted");
           return v.play();
         });
@@ -245,6 +260,8 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
       transcode.current = true;
       setCompat(true);
       diag("relay.transcode", { reason: "error", code: v?.error?.code });
+      // Ce navigateur ne décode pas l'entrelacé : la prochaine fois, on réencode d'emblée (3 s gagnées).
+      if (isInterlaced(probe.video)) localStorage.setItem(INTERLACED_KEY, "1");
       void startAt(request.live ? 0 : nowRef.current, audio, sub, probe);
       return;
     }
@@ -348,7 +365,7 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
       void setPrefs({ subtitle_lang: lang });
     }
     diag("relay.tracks", { audio: a, sub: s });
-    void startAt(now, a, s, probe);
+    void startAt(request.live ? 0 : now, a, s, probe);
   };
 
   const fullscreen = () => {
@@ -521,6 +538,12 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
         </div>
       )}
 
+      {mutedByBrowser && (
+        <button className="unmute-btn" onClick={unmute}>
+          🔇 Activer le son
+        </button>
+      )}
+
       {countdown !== null && request.next && (
         <div className="tracks-panel">
           <div className="tracks-card goto-card">
@@ -538,7 +561,7 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
         <div className="toast error">
           <div>{error}</div>
           <div className="row-actions diag-actions">
-            <button className="ghost" onClick={() => probe && void startAt(now, audio, sub, probe)}>Réessayer</button>
+            <button className="ghost" onClick={() => probe && void startAt(request.live ? 0 : now, audio, sub, probe)}>Réessayer</button>
           </div>
         </div>
       )}
@@ -673,9 +696,15 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
   );
 }
 
+const INTERLACED_KEY = "mz.interlacedNeedsTranscode";
+function isInterlaced(v?: { fieldOrder?: string | null } | null): boolean {
+  return !!v?.fieldOrder && !/^(progressive|unknown)$/.test(v.fieldOrder);
+}
+
 /** H.264 10 bits, HEVC ou autre format que ce navigateur ne décode pas.
  *  (L'entrelacé est lu tel quel : le réencoder coûte trop cher au serveur.) */
 function needsTranscode(v: { codec: string; fieldOrder?: string | null; pixFmt?: string | null }): boolean {
+  if (isInterlaced(v) && localStorage.getItem(INTERLACED_KEY)) return true;
   const tenBitH264 = v.codec === "h264" && !!v.pixFmt && /10|12/.test(v.pixFmt);
   // HEVC (H.265) : lisible seulement si ce navigateur / cet appareil le décode (souvent pas sous Linux).
   const hevcUnsupported = v.codec === "hevc" && !document.createElement("video").canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"');
