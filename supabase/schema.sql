@@ -43,3 +43,59 @@ create policy "own preferences" on public.preferences
 -- Aucun accès pour les visiteurs non connectés.
 revoke all on public.playlists from anon;
 revoke all on public.preferences from anon;
+
+-- ---------------------------------------------------------------- v2 : synchro entre appareils
+-- Historique « Reprendre » avec position de lecture.
+create table if not exists public.watch_history (
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  playlist_id uuid not null references public.playlists (id) on delete cascade,
+  key text not null,
+  name text not null,
+  image text,
+  url text not null,
+  section text not null,
+  position real not null default 0,
+  duration real,
+  extra jsonb,
+  updated_at timestamptz not null default now(),
+  primary key (user_id, playlist_id, key)
+);
+
+-- Ma liste (favoris).
+create table if not exists public.favorites (
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  playlist_id uuid not null references public.playlists (id) on delete cascade,
+  key text not null,
+  item jsonb not null,
+  created_at timestamptz not null default now(),
+  primary key (user_id, playlist_id, key)
+);
+
+-- Catégories masquées / épinglées, par playlist.
+create table if not exists public.playlist_prefs (
+  playlist_id uuid primary key references public.playlists (id) on delete cascade,
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  hidden text[] not null default '{}',
+  pinned text[] not null default '{}',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists watch_history_recent on public.watch_history (user_id, playlist_id, updated_at desc);
+
+alter table public.watch_history enable row level security;
+alter table public.favorites enable row level security;
+alter table public.playlist_prefs enable row level security;
+
+drop policy if exists "own history" on public.watch_history;
+create policy "own history" on public.watch_history for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+drop policy if exists "own favorites" on public.favorites;
+create policy "own favorites" on public.favorites for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+drop policy if exists "own playlist prefs" on public.playlist_prefs;
+create policy "own playlist prefs" on public.playlist_prefs for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+
+revoke all on public.watch_history from anon;
+revoke all on public.favorites from anon;
+revoke all on public.playlist_prefs from anon;

@@ -13,6 +13,25 @@ export interface PlayRequest {
   image?: string;
   section: string;
   live?: boolean;
+  /** Position de départ en secondes (reprise). */
+  startAt?: number;
+  /** Chaîne TV : identifiant pour le guide des programmes. */
+  streamId?: string;
+  /** Épisode : série d'origine et épisode suivant. */
+  series?: { id: string; name: string; image?: string };
+  next?: PlayRequest | null;
+}
+
+export interface PlayerProps {
+  request: PlayRequest;
+  onClose: () => void;
+  /** Position / durée, appelée régulièrement et à la fermeture. */
+  onProgress?: (position: number, duration?: number) => void;
+  /** Lancer l'épisode suivant. */
+  onNext?: (req: PlayRequest) => void;
+  /** Guide TV (chaînes en direct). */
+  loadEpg?: () => Promise<import("../lib/xtream").EpgEntry[]>;
+  favorite?: { on: boolean; toggle: () => void };
 }
 
 interface UiTrack {
@@ -334,6 +353,6 @@ function DirectPlayer({ request, onClose }: { request: PlayRequest; onClose: () 
   );
 }
 
-export default function Player(props: { request: PlayRequest; onClose: () => void }) {
-  return RELAY_URL ? <RelayPlayer {...props} /> : <DirectPlayer {...props} />;
+export default function Player(props: PlayerProps) {
+  return RELAY_URL ? <RelayPlayer {...props} /> : <DirectPlayer request={props.request} onClose={props.onClose} />;
 }

@@ -98,18 +98,50 @@ export async function loadXtreamCatalog(p: Playlist): Promise<Catalog> {
   return { categories, items };
 }
 
-export async function loadMovieInfo(p: Playlist, id: string): Promise<{ plot?: string; image?: string; duration?: string; genre?: string }> {
-  const r = await api<Raw>(p, "get_vod_info", { vod_id: id });
-  const i = r?.info ?? {};
+export interface RichInfo {
+  plot?: string;
+  image?: string;
+  duration?: string;
+  genre?: string;
+  cast?: string;
+  director?: string;
+  country?: string;
+  released?: string;
+  rating?: string;
+  trailer?: string; // identifiant YouTube
+}
+
+/** Extrait un identifiant YouTube d'un champ « youtube_trailer » (id seul ou URL). */
+function youtubeId(v: unknown): string | undefined {
+  const s = str(v)?.trim();
+  if (!s) return undefined;
+  const m = s.match(/(?:v=|youtu\.be\/|embed\/)([\w-]{11})/);
+  if (m) return m[1];
+  return /^[\w-]{11}$/.test(s) ? s : undefined;
+}
+
+function richInfo(i: Raw): RichInfo {
+  const rating = Number(i.rating ?? i.rating_5based);
   return {
     plot: str(i.plot ?? i.description),
-    image: str(i.backdrop_path?.[0] ?? i.movie_image),
+    image: str(i.backdrop_path?.[0] ?? i.movie_image ?? i.cover),
     duration: str(i.duration),
     genre: str(i.genre),
+    cast: str(i.cast ?? i.actors),
+    director: str(i.director),
+    country: str(i.country),
+    released: str(i.releasedate ?? i.releaseDate ?? i.release_date),
+    rating: Number.isFinite(rating) && rating > 0 ? rating.toFixed(1).replace(".", ",") : undefined,
+    trailer: youtubeId(i.youtube_trailer ?? i.trailer),
   };
 }
 
-export async function loadSeriesEpisodes(p: Playlist, seriesId: string): Promise<{ episodes: Episode[]; backdrop?: string; plot?: string }> {
+export async function loadMovieInfo(p: Playlist, id: string): Promise<RichInfo> {
+  const r = await api<Raw>(p, "get_vod_info", { vod_id: id });
+  return richInfo(r?.info ?? {});
+}
+
+export async function loadSeriesEpisodes(p: Playlist, seriesId: string): Promise<{ episodes: Episode[]; backdrop?: string; plot?: string; info: RichInfo }> {
   const { server, u, pw } = creds(p);
   const r = await api<Raw>(p, "get_series_info", { series_id: seriesId });
   const episodes: Episode[] = [];
@@ -129,5 +161,39 @@ export async function loadSeriesEpisodes(p: Playlist, seriesId: string): Promise
     }
   }
   episodes.sort((a, b) => a.season - b.season || a.num - b.num);
-  return { episodes, backdrop: str(r?.info?.backdrop_path?.[0]), plot: str(r?.info?.plot) };
+  return { episodes, backdrop: str(r?.info?.backdrop_path?.[0]), plot: str(r?.info?.plot), info: richInfo(r?.info ?? {}) };
+}
+
+/* ------------------------------------------------------------------ guide TV */
+
+export interface EpgEntry {
+  title: string;
+  start: number; // ms
+  end: number; // ms
+  description?: string;
+}
+
+const b64 = (v: unknown): string => {
+  const s = str(v) ?? "";
+  try {
+    const bin = atob(s);
+    return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+  } catch {
+    return s;
+  }
+};
+
+/** Programme en cours et suivants d'une chaîne (si le fournisseur publie un guide). */
+export async function loadShortEpg(p: Playlist, streamId: string, limit = 3): Promise<EpgEntry[]> {
+  const r = await api<Raw>(p, "get_short_epg", { stream_id: streamId, limit: String(limit) });
+  const now = Date.now();
+  return arr(r?.epg_listings)
+    .map((e) => ({
+      title: b64(e.title).trim(),
+      description: b64(e.description).trim() || undefined,
+      start: Number(e.start_timestamp) * 1000 || Date.parse(String(e.start).replace(" ", "T")),
+      end: Number(e.stop_timestamp) * 1000 || Date.parse(String(e.end ?? e.stop).replace(" ", "T")),
+    }))
+    .filter((e) => e.title && Number.isFinite(e.end) && e.end > now)
+    .sort((a, b) => a.start - b.start);
 }

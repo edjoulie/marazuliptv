@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import type { Episode, Item, Playlist } from "../lib/types";
-import { loadMovieInfo, loadSeriesEpisodes } from "../lib/xtream";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type { Item, Playlist } from "../lib/types";
+import { loadMovieInfo, loadSeriesEpisodes, type RichInfo } from "../lib/xtream";
+import { findHistory, isFinished, subscribe } from "../lib/library";
 import type { PlayRequest } from "./Player";
 
 interface Props {
@@ -8,13 +9,23 @@ interface Props {
   item: Item;
   onClose: () => void;
   onPlay: (req: PlayRequest) => void;
+  favorite: { on: boolean; toggle: () => void };
 }
 
-export default function Detail({ playlist, item, onClose, onPlay }: Props) {
-  const [info, setInfo] = useState<{ plot?: string; image?: string; duration?: string; genre?: string }>({});
-  const [episodes, setEpisodes] = useState<Episode[] | null>(null);
+let v = 0;
+subscribe(() => {
+  v++;
+});
+
+export default function Detail({ playlist, item, onClose, onPlay, favorite }: Props) {
+  const [info, setInfo] = useState<RichInfo>({});
+  const [episodes, setEpisodes] = useState<PlayRequest[] | null>(null);
+  const [epMeta, setEpMeta] = useState<Map<string, { season: number; num: number; plot?: string; duration?: string; title: string }>>(new Map());
   const [season, setSeason] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [trailer, setTrailer] = useState(false);
+  const [fav, setFav] = useState(favorite.on);
+  useSyncExternalStore(subscribe, () => v, () => v);
 
   useEffect(() => {
     if (playlist.kind !== "xtream") return;
@@ -22,21 +33,56 @@ export default function Detail({ playlist, item, onClose, onPlay }: Props) {
     if (item.section === "series")
       loadSeriesEpisodes(playlist, item.id)
         .then((r) => {
-          setEpisodes(r.episodes);
-          setSeason(r.episodes[0]?.season ?? null);
-          setInfo({ plot: r.plot, image: r.backdrop });
+          const series = { id: item.id, name: item.name, image: item.image };
+          const reqs: PlayRequest[] = r.episodes.map((e) => ({
+            key: `ep:${e.id}`,
+            title: `${item.name} · S${e.season}E${e.num} ${e.title}`,
+            url: e.url,
+            image: item.image,
+            section: "series",
+            series,
+          }));
+          for (let i = 0; i < reqs.length; i++) reqs[i].next = reqs[i + 1] ?? null;
+          setEpMeta(new Map(r.episodes.map((e) => [`ep:${e.id}`, { season: e.season, num: e.num, plot: e.plot, duration: e.duration, title: e.title }])));
+          setEpisodes(reqs);
+          // Saison de reprise : celle du dernier épisode commencé, sinon la première.
+          const last = reqs.find((q) => findHistory(playlist.id, q.key));
+          setSeason((last && r.episodes.find((e) => `ep:${e.id}` === last.key)?.season) ?? r.episodes[0]?.season ?? null);
+          setInfo({ ...r.info, plot: r.plot ?? r.info.plot, image: r.backdrop ?? r.info.image });
         })
         .catch((e) => setError((e as Error).message));
   }, [playlist, item]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && (trailer ? setTrailer(false) : onClose());
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, trailer]);
 
-  const seasons = useMemo(() => [...new Set((episodes ?? []).map((e) => e.season))], [episodes]);
+  const seasons = useMemo(() => [...new Set([...epMeta.values()].map((e) => e.season))], [epMeta]);
   const bg = info.image || item.image;
+
+  /** Prochain épisode à regarder : celui en cours, sinon le suivant du dernier terminé. */
+  const nextUp = useMemo(() => {
+    if (!episodes) return null;
+    let lastIdx = -1;
+    let lastAt = "";
+    episodes.forEach((q, i) => {
+      const h = findHistory(playlist.id, q.key);
+      if (h && h.updated_at > lastAt) {
+        lastAt = h.updated_at;
+        lastIdx = i;
+      }
+    });
+    if (lastIdx < 0) return episodes[0] ?? null;
+    const h = findHistory(playlist.id, episodes[lastIdx].key)!;
+    return isFinished(h) ? episodes[lastIdx + 1] ?? null : episodes[lastIdx];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [episodes, playlist.id, v]);
+
+  const meta = [item.year ?? info.released?.slice(0, 4), info.genre, info.duration, (info.rating ?? item.rating) && `★ ${info.rating ?? item.rating}`]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div className="modal" onClick={onClose}>
@@ -45,21 +91,59 @@ export default function Detail({ playlist, item, onClose, onPlay }: Props) {
         <div className="modal-hero" style={bg ? { backgroundImage: `url("${bg}")` } : undefined}>
           <div className="hero-shade">
             <h2>{item.name}</h2>
-            <p className="meta">
-              {[item.year, info.genre, info.duration, item.rating && `★ ${item.rating}`].filter(Boolean).join(" · ")}
-            </p>
-            {item.section === "movie" && item.url && (
+            {meta && <p className="meta">{meta}</p>}
+            <div className="row-actions">
+              {item.section === "movie" && item.url && (
+                <button className="primary" onClick={() => onPlay({ key: item.key, title: item.name, url: item.url!, image: item.image, section: "movie" })}>
+                  ▶ Lecture
+                </button>
+              )}
+              {item.section === "series" && nextUp && (
+                <button className="primary" onClick={() => onPlay(nextUp)}>
+                  ▶ {epMeta.get(nextUp.key) ? `S${epMeta.get(nextUp.key)!.season} E${epMeta.get(nextUp.key)!.num}` : "Lecture"}
+                </button>
+              )}
               <button
-                className="primary"
-                onClick={() => onPlay({ key: item.key, title: item.name, url: item.url!, image: item.image, section: "movie" })}
+                className="ghost"
+                onClick={() => {
+                  favorite.toggle();
+                  setFav((f) => !f);
+                }}
               >
-                ▶ Lecture
+                {fav ? "✓ Ma liste" : "+ Ma liste"}
               </button>
-            )}
+              {info.trailer && (
+                <button className="ghost" onClick={() => setTrailer(true)}>
+                  ▶ Bande-annonce
+                </button>
+              )}
+            </div>
           </div>
         </div>
         <div className="modal-body">
           {(info.plot || item.plot) && <p>{info.plot || item.plot}</p>}
+          {(info.cast || info.director || info.country) && (
+            <dl className="credits">
+              {info.director && (
+                <>
+                  <dt>Réalisation</dt>
+                  <dd>{info.director}</dd>
+                </>
+              )}
+              {info.cast && (
+                <>
+                  <dt>Avec</dt>
+                  <dd>{info.cast}</dd>
+                </>
+              )}
+              {info.country && (
+                <>
+                  <dt>Pays</dt>
+                  <dd>{info.country}</dd>
+                </>
+              )}
+            </dl>
+          )}
           {error && <p className="error">{error}</p>}
           {item.section === "series" && !episodes && !error && <p>Chargement des épisodes…</p>}
           {episodes && (
@@ -73,33 +157,47 @@ export default function Detail({ playlist, item, onClose, onPlay }: Props) {
               </div>
               <ol className="episodes">
                 {episodes
-                  .filter((e) => e.season === season)
-                  .map((e) => (
-                    <li
-                      key={e.id}
-                      onClick={() =>
-                        onPlay({
-                          key: `ep:${e.id}`,
-                          title: `${item.name} · S${e.season}E${e.num} ${e.title}`,
-                          url: e.url,
-                          image: item.image,
-                          section: "series",
-                        })
-                      }
-                    >
-                      <span className="ep-num">{e.num}</span>
-                      <div>
-                        <strong>{e.title}</strong>
-                        {e.plot && <p>{e.plot}</p>}
-                      </div>
-                      {e.duration && <small>{e.duration}</small>}
-                    </li>
-                  ))}
+                  .filter((q) => epMeta.get(q.key)?.season === season)
+                  .map((q) => {
+                    const m = epMeta.get(q.key)!;
+                    const h = findHistory(playlist.id, q.key);
+                    const done = h && isFinished(h);
+                    const pct = h?.duration ? Math.min(100, (h.position / h.duration) * 100) : 0;
+                    return (
+                      <li key={q.key} onClick={() => onPlay(q)} className={done ? "seen" : ""}>
+                        <span className="ep-num">{done ? "✓" : m.num}</span>
+                        <div>
+                          <strong>{m.title}</strong>
+                          {m.plot && <p>{m.plot}</p>}
+                          {pct > 0 && !done && (
+                            <span className="card-progress inline">
+                              <span style={{ width: `${pct}%` }} />
+                            </span>
+                          )}
+                        </div>
+                        {m.duration && <small>{m.duration}</small>}
+                      </li>
+                    );
+                  })}
               </ol>
             </>
           )}
         </div>
       </div>
+
+      {trailer && info.trailer && (
+        <div className="modal center trailer" onClick={(e) => (e.stopPropagation(), setTrailer(false))}>
+          <div className="trailer-box" onClick={(e) => e.stopPropagation()}>
+            <button className="close" onClick={() => setTrailer(false)} aria-label="Fermer">✕</button>
+            <iframe
+              src={`https://www.youtube-nocookie.com/embed/${info.trailer}?autoplay=1`}
+              title="Bande-annonce"
+              allow="autoplay; encrypted-media; fullscreen"
+              allowFullScreen
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

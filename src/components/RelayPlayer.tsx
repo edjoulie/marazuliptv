@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PlayRequest } from "./Player";
+import type { PlayerProps } from "./Player";
+import type { EpgEntry } from "../lib/xtream";
 import { relayProbe, relaySession, relayStop, relaySubs, relayVideoUrl, type Cue, type ProbeResult } from "../lib/relay";
 import { getPrefs, setPrefs } from "../lib/store";
 import { langLabel, normLang } from "../lib/lang";
@@ -15,9 +16,9 @@ const fmt = (s: number) => {
   return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m}:${String(sec).padStart(2, "0")}`;
 };
 const channelsLabel = (n?: number) => (n ? (n >= 6 ? "5.1" : n === 2 ? "Stéréo" : n === 1 ? "Mono" : `${n} canaux`) : "");
-const resumeKey = (k: string) => `mz.resume.${k}`;
+const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
 
-export default function RelayPlayer({ request, onClose }: { request: PlayRequest; onClose: () => void }) {
+export default function RelayPlayer({ request, onClose, onProgress, onNext, loadEpg, favorite }: PlayerProps) {
   const wrap = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const prefs = useRef<TrackPrefs>({ audio_lang: null, subtitle_lang: null });
@@ -45,8 +46,51 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
   const subDelayRef = useRef(subDelay);
   const [stylePanel, setStylePanel] = useState(false);
   const [goto, setGoto] = useState<string | null>(null);
+  const [epg, setEpg] = useState<EpgEntry[]>([]);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const [skipDone, setSkipDone] = useState(false);
+  const lastSaved = useRef(0);
+  const nowRef = useRef(0);
+  const durRef = useRef<number | null>(null);
 
   const duration = probe?.duration ?? null;
+  durRef.current = duration;
+
+  /* Sauvegarde de la position à la fermeture du lecteur. */
+  useEffect(
+    () => () => {
+      if (!request.live && onProgress && nowRef.current > 0) onProgress(nowRef.current, durRef.current ?? undefined);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [request.key],
+  );
+
+  /* Guide TV : programme en cours / suivant, rafraîchi chaque minute. */
+  useEffect(() => {
+    if (!request.live || !loadEpg) return;
+    let stop = false;
+    const tick = () =>
+      loadEpg()
+        .then((l) => !stop && setEpg(l))
+        .catch(() => undefined);
+    void tick();
+    const t = window.setInterval(tick, 60_000);
+    return () => {
+      stop = true;
+      window.clearInterval(t);
+    };
+  }, [request.live, loadEpg]);
+
+  /* Compte à rebours vers l'épisode suivant. */
+  useEffect(() => {
+    if (countdown === null || !request.next || !onNext) return;
+    if (countdown <= 0) {
+      onNext(request.next);
+      return;
+    }
+    const t = window.setTimeout(() => setCountdown((c) => (c === null ? null : c - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [countdown, request.next, onNext]);
 
   /* ------------------------------------------------------------ start / seek */
   const startSeq = useRef(0);
@@ -107,8 +151,8 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
         const si = sChoice?.index ?? null;
         setAudio(ai);
         setSub(si);
-        const saved = request.live ? 0 : Number(localStorage.getItem(resumeKey(request.key)) || 0);
-        const resumeAt = p.duration && saved > 30 && saved < p.duration - 60 ? saved - 5 : 0;
+        const saved = request.live ? 0 : request.startAt ?? 0;
+        const resumeAt = p.duration && saved > 30 && saved < p.duration - 30 ? saved - 5 : 0;
         await startAt(resumeAt, ai, si, p);
       } catch (e) {
         const raw = redact((e as Error).message);
@@ -164,7 +208,11 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
     const t = abs - subDelayRef.current;
     const cue = cuesRef.current.find((c) => c.start <= t && t < c.end);
     setCueText(cue ? cue.text.replace(/<[^>]+>/g, "") : "");
-    if (!request.live && Math.floor(abs) % 10 === 0) localStorage.setItem(resumeKey(request.key), String(Math.floor(abs)));
+    nowRef.current = abs;
+    if (!request.live && onProgress && Math.abs(abs - lastSaved.current) >= 15) {
+      lastSaved.current = abs;
+      onProgress(abs, durRef.current ?? undefined);
+    }
   };
 
   const onVideoError = () => {
@@ -344,6 +392,10 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
         onWaiting={() => setLoading(true)}
         onCanPlay={() => setLoading(false)}
         onError={onVideoError}
+        onEnded={() => {
+          if (!request.live && onProgress) onProgress(durRef.current ?? nowRef.current, durRef.current ?? undefined);
+          if (request.next && onNext) setCountdown(10);
+        }}
       />
       {cueText && (
         <div className={`relay-cue size-${subStyle.size} color-${subStyle.color} bg-${subStyle.bg} pos-${subStyle.pos}`}>
@@ -354,7 +406,21 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
 
       <div className={`relay-top ${controls ? "" : "hidden"}`}>
         <button className="ghost" onClick={onClose}>← Retour</button>
-        <span className="player-title">{request.title}</span>
+        <div className="player-title">
+          <span>{request.title}</span>
+          {epg[0] && (
+            <small className="epg-now">
+              {epg[0].start <= Date.now() ? "En ce moment" : hhmm(epg[0].start)} : {epg[0].title}
+              {" "}({hhmm(epg[0].start)}–{hhmm(epg[0].end)})
+              {epg[1] && <> · Ensuite {hhmm(epg[1].start)} : {epg[1].title}</>}
+            </small>
+          )}
+        </div>
+        {favorite && (
+          <button className="ghost fav-btn" onClick={favorite.toggle} aria-pressed={favorite.on} title={favorite.on ? "Retirer de Ma liste" : "Ajouter à Ma liste"}>
+            {favorite.on ? "★" : "☆"}
+          </button>
+        )}
         <button className="ghost" onClick={() => void sendDiag(`manual: ${request.title}`)}>🩺</button>
       </div>
 
@@ -402,6 +468,40 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
           <button onClick={fullscreen} aria-label="Plein écran">⛶</button>
         </div>
       </div>
+
+      {request.series && !request.live && duration && !error && (
+        <div className="episode-actions">
+          {!skipDone && now > 15 && now < 360 && (
+            <button
+              className="ghost"
+              onClick={() => {
+                setSkipDone(true);
+                seekBy(85);
+              }}
+            >
+              Passer le générique ⏭
+            </button>
+          )}
+          {request.next && onNext && countdown === null && now > duration - 150 && (
+            <button className="primary" onClick={() => onNext(request.next!)}>
+              Épisode suivant ▶
+            </button>
+          )}
+        </div>
+      )}
+
+      {countdown !== null && request.next && (
+        <div className="tracks-panel">
+          <div className="tracks-card goto-card">
+            <h4>Épisode suivant dans {countdown} s</h4>
+            <p>{request.next.title}</p>
+            <div className="tracks-actions">
+              <button className="ghost" onClick={() => setCountdown(null)}>Annuler</button>
+              <button className="primary" onClick={() => onNext?.(request.next!)}>Lancer</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="toast error">

@@ -210,3 +210,51 @@ html, body { max-width: 100%; overflow-x: hidden; }
 .card:hover .card-remove, .card:focus-within .card-remove { opacity: 1; }
 @media (hover: none) { .card-remove { opacity: 0.85; } }
 .row h3 .row-action { margin-left: 0.8rem; background: none; border: 0; color: var(--muted); font-size: 0.8rem; text-decoration: underline; padding: 0; }
+
+/* lecteur : guide TV, favoris, épisodes */
+.player-title { display: flex; flex-direction: column; min-width: 0; }
+.player-title > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.epg-now { color: #ccc; font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fav-btn { font-size: 1.3rem; padding: 0.3rem 0.7rem; }
+.episode-actions { position: absolute; right: 1.2rem; bottom: 6.5rem; z-index: 4; display: flex; gap: 0.6rem; }
+.episode-actions button { font-weight: 700; padding: 0.7rem 1.1rem; border-radius: 4px; }
+.episode-actions .ghost { background: #000a; border: 1px solid #fff8; }
+/* vignettes : progression et légende */
+.card-progress { position: absolute; left: 6px; right: 6px; bottom: 4px; height: 4px; background: #fff4; border-radius: 2px; z-index: 2; }
+.card-progress span { display: block; height: 100%; background: var(--red); border-radius: 2px; }
+.card-title em { display: block; font-style: normal; color: #ddd; font-size: 0.72rem; }
+
+/* bandeau relais, reprise, catégories, fiches */
+.banner { margin: 0 4% 1rem; padding: 0.8rem 1rem; border-radius: 6px; background: #5a1a1a; color: #fff; display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; font-size: 0.92rem; }
+.banner .ghost { padding: 0.35rem 0.8rem; }
+.tabs > button.ghost.small { color: #fff; font-size: 0.85rem; background: rgba(109,109,110,0.4); border-radius: var(--radius); padding: 0.35rem 0.8rem; }
+.ghost.small { padding: 0.35rem 0.8rem; font-size: 0.85rem; }
+.modal.center { display: grid; place-items: center; }
+.modal.center .goto-card { background: #262626; }
+.card-progress.inline { position: static; display: block; height: 4px; margin: 0.3rem 0 0.8rem; }
+.tracks-actions.static { position: static; display: flex; justify-content: flex-end; gap: 0.8rem; }
+.credits { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem; margin: 0; font-size: 0.9rem; }
+.credits dt { color: var(--muted); }
+.credits dd { margin: 0; }
+.episodes li.seen { opacity: 0.6; }
+.episodes li .card-progress.inline { max-width: 220px; margin-bottom: 0; }
+.trailer { background: #000d; z-index: 60; }
+.trailer-box { position: relative; width: min(960px, 96vw); aspect-ratio: 16 / 9; }
+.trailer-box iframe { width: 100%; height: 100%; border: 0; border-radius: 6px; }
+.trailer-box .close { top: -46px; right: 0; }
+.cat-manager { max-width: 640px; }
+.cat-manager h2 { margin: 0; }
+.cat-tools { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.cat-tools input { flex: 1; min-width: 160px; }
+.cat-list { list-style: none; margin: 0; padding: 0; max-height: 55vh; overflow-y: auto; display: grid; gap: 2px; }
+.cat-list li { display: flex; align-items: center; gap: 0.3rem; padding: 0.35rem 0.5rem; border-radius: 4px; background: #222; }
+.cat-list li.off { opacity: 0.5; }
+.cat-list label { flex: 1; display: flex; gap: 0.6rem; align-items: center; cursor: pointer; min-width: 0; }
+.cat-list label span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-list label small { color: var(--muted); }
+.cat-list .icon { background: none; border: 0; padding: 0.25rem 0.45rem; border-radius: 4px; opacity: 0.45; }
+.cat-list .icon.on, .cat-list .icon:hover:not(:disabled) { opacity: 1; background: #ffffff14; }
+.cat-list .icon:disabled { opacity: 0.15; }
+.card-title { padding-bottom: 0.75rem; }
+.cat-list input[type="checkbox"] { width: 18px; height: 18px; flex: 0 0 auto; padding: 0; margin: 0; accent-color: var(--red); }
+.tracks-actions.static { background: none; padding: 0; }

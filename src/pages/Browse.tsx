@@ -1,9 +1,28 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Catalog, Item, Playlist, Section } from "../lib/types";
-import { clearHistory, getHistory, loadCatalog, pushHistory, removeHistory } from "../lib/store";
-import { CorsError } from "../lib/xtream";
+import { loadCatalog } from "../lib/store";
+import { CorsError, loadSeriesEpisodes, loadShortEpg } from "../lib/xtream";
+import {
+  clearHistory,
+  findHistory,
+  getFavorites,
+  getHistory,
+  getPlaylistPrefs,
+  isFavorite,
+  isFinished,
+  loadLibrary,
+  recordPlay,
+  removeHistory,
+  savePlaylistPrefs,
+  savePosition,
+  subscribe,
+  toggleFavorite,
+  type HistoryEntry,
+} from "../lib/library";
+import { RELAY_URL } from "../lib/relay";
 import Row from "../components/Row";
 import Detail from "../components/Detail";
+import Categories from "../components/Categories";
 import Player, { type PlayRequest } from "../components/Player";
 
 const TABS: { id: Section; label: string }[] = [
@@ -24,6 +43,27 @@ const norm = (s: string) =>
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 
+const fmtMin = (s: number) => {
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h ? `${h} h ${String(m).padStart(2, "0")}` : `${m} min`;
+};
+
+/** Construit les demandes de lecture d'une série, chaînées vers l'épisode suivant. */
+export async function seriesRequests(playlist: Playlist, series: { id: string; name: string; image?: string }) {
+  const { episodes } = await loadSeriesEpisodes(playlist, series.id);
+  const reqs: PlayRequest[] = episodes.map((e) => ({
+    key: `ep:${e.id}`,
+    title: `${series.name} · S${e.season}E${e.num} ${e.title}`,
+    url: e.url,
+    image: series.image,
+    section: "series",
+    series,
+  }));
+  for (let i = 0; i < reqs.length; i++) reqs[i].next = reqs[i + 1] ?? null;
+  return reqs;
+}
+
 export default function Browse({ playlist }: { playlist: Playlist }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -32,34 +72,98 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
   const [rowsShown, setRowsShown] = useState(PAGE);
   const [selected, setSelected] = useState<Item | null>(null);
   const [play, setPlay] = useState<PlayRequest | null>(null);
-  const [historyTick, setHistoryTick] = useState(0);
+  const [ask, setAsk] = useState<{ req: PlayRequest; entry: HistoryEntry } | null>(null);
+  const [managing, setManaging] = useState(false);
+  const [relayDown, setRelayDown] = useState(false);
+
+  // Re-rendu dès que l'historique, Ma liste ou les catégories changent (ici ou après chargement).
+  const version = useSyncExternalStore(subscribe, () => libVersion, () => libVersion);
 
   useEffect(() => {
     setCatalog(null);
     setError(null);
     loadCatalog(playlist).then(setCatalog, setError);
+    loadLibrary(playlist.id).catch((e) => console.warn(e));
   }, [playlist]);
+
+  /* Santé du relais : prévenir si le PC de la maison ne répond pas. */
+  const checkRelay = useCallback(() => {
+    if (!RELAY_URL) return;
+    const ctl = new AbortController();
+    const t = window.setTimeout(() => ctl.abort(), 5000);
+    fetch(`${RELAY_URL}/health`, { signal: ctl.signal })
+      .then((r) => setRelayDown(!r.ok))
+      .catch(() => setRelayDown(true))
+      .finally(() => window.clearTimeout(t));
+  }, []);
+  useEffect(() => {
+    checkRelay();
+    const t = window.setInterval(checkRelay, 60_000);
+    return () => window.clearInterval(t);
+  }, [checkRelay]);
 
   useEffect(() => setRowsShown(PAGE), [tab, query]);
 
-  const startPlay = (req: PlayRequest) => {
-    pushHistory({ key: req.key, playlistId: playlist.id, name: req.title, image: req.image, url: req.url, section: req.section });
-    setHistoryTick((t) => t + 1);
+  const launch = (req: PlayRequest) => {
+    recordPlay(playlist.id, {
+      key: req.key,
+      name: req.title,
+      image: req.image,
+      url: req.url,
+      section: req.section as Section,
+      extra: req.series ? { seriesId: req.series.id, seriesName: req.series.name, seriesImage: req.series.image } : null,
+    });
+    setAsk(null);
     setPlay(req);
+  };
+
+  /** Propose « Reprendre / Recommencer » si une position est enregistrée. */
+  const startPlay = (req: PlayRequest) => {
+    const h = req.live ? undefined : findHistory(playlist.id, req.key);
+    if (h && h.position > 30 && !isFinished(h)) setAsk({ req, entry: h });
+    else launch({ ...req, startAt: 0 });
+  };
+
+  /** Reprise depuis « Reprendre » : pour un épisode, on recharge la série pour enchaîner la suite. */
+  const resumeEntry = async (h: HistoryEntry) => {
+    const base: PlayRequest = { key: h.key, title: h.name, url: h.url, image: h.image, section: h.section, live: h.section === "live" };
+    if (h.section === "live") return startPlay({ ...base, streamId: h.key.replace(/^live:/, "") });
+    if (h.extra?.seriesId && playlist.kind === "xtream") {
+      try {
+        const reqs = await seriesRequests(playlist, { id: h.extra.seriesId, name: h.extra.seriesName ?? "", image: h.extra.seriesImage });
+        const found = reqs.find((r) => r.key === h.key);
+        if (found) return startPlay(found);
+      } catch {
+        /* on lance quand même l'épisode seul */
+      }
+    }
+    startPlay(base);
   };
 
   const open = (it: Item) => {
     if (it.section === "live" || (playlist.kind === "m3u" && it.url)) {
-      startPlay({ key: it.key, title: it.name, url: it.url!, image: it.image, section: it.section, live: it.section === "live" });
+      startPlay({
+        key: it.key,
+        title: it.name,
+        url: it.url!,
+        image: it.image,
+        section: it.section,
+        live: it.section === "live",
+        streamId: it.section === "live" && playlist.kind === "xtream" ? it.id : undefined,
+      });
     } else setSelected(it);
   };
 
+  const prefs = getPlaylistPrefs(playlist.id);
+
   const { rows, hero, total } = useMemo(() => {
     if (!catalog) return { rows: [], hero: null, total: 0 };
+    const hidden = new Set(prefs.hidden);
+    const visible = catalog.items.filter((i) => !hidden.has(i.categoryId));
     const words = norm(query).split(" ").filter(Boolean);
     if (words.length) {
       // Recherche dans tout le catalogue : films, séries et chaînes, tous les mots doivent figurer.
-      const found = catalog.items.filter((i) => {
+      const found = visible.filter((i) => {
         const n = norm(i.name);
         return words.every((w) => n.includes(w));
       });
@@ -72,23 +176,33 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
         .filter((r) => r.items.length);
       return { rows, hero: null, total: found.length };
     }
-    const items = catalog.items.filter((i) => i.section === tab);
+    const items = visible.filter((i) => i.section === tab);
     const byCat = new Map<string, Item[]>();
     for (const it of items) {
       const list = byCat.get(it.categoryId);
       if (list) list.push(it);
       else byCat.set(it.categoryId, [it]);
     }
+    const pinRank = new Map(prefs.pinned.map((id, i) => [id, i]));
     const rows = catalog.categories
       .filter((c) => c.section === tab && byCat.has(c.id))
-      .map((c) => ({ id: c.id, name: c.name, items: byCat.get(c.id)! }));
+      .map((c, i) => ({ id: c.id, name: `${pinRank.has(c.id) ? "📌 " : ""}${c.name}`, items: byCat.get(c.id)!, rank: pinRank.get(c.id) ?? 10_000 + i }))
+      .sort((a, b) => a.rank - b.rank);
     const heroPool = items.filter((i) => i.image).slice(0, 40);
     const hero = heroPool.length ? heroPool[Math.floor(Math.random() * heroPool.length)] : null;
     return { rows, hero, total: items.length };
-  }, [catalog, tab, query]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalog, tab, query, version]);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const history = useMemo(() => getHistory(playlist.id), [playlist.id, historyTick]);
+  const history = useMemo(() => getHistory(playlist.id).filter((h) => !(h.section === "movie" && isFinished(h))), [playlist.id, version]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const favs = useMemo(() => getFavorites(playlist.id), [playlist.id, version]);
+
+  const loadEpg = useCallback(
+    () => (play?.streamId && playlist.kind === "xtream" ? loadShortEpg(playlist, play.streamId) : Promise.resolve([])),
+    [play?.streamId, playlist],
+  );
 
   if (error)
     return (
@@ -97,10 +211,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
         <p className="error">{error.message}</p>
         {error instanceof CorsError && (
           <p className="hint">
-            Vérifie depuis un terminal :{" "}
-            <code>curl -sI -H "Origin: http://test.com" "http://SERVEUR:PORT/player_api.php?username=…&password=…"</code>
-            <br />
-            Il faut voir une ligne <code>Access-Control-Allow-Origin</code>.
+            Le plus souvent, c'est passager : le serveur IPTV limite les connexions trop nombreuses. Patiente quelques minutes puis réessaie.
           </p>
         )}
         <button className="primary" onClick={() => loadCatalog(playlist, true).then(setCatalog, setError)}>
@@ -111,15 +222,35 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
 
   if (!catalog) return <div className="center-msg">Chargement du catalogue…</div>;
 
+  const histItems: Item[] = history.map((h) => ({
+    key: h.key,
+    section: h.section,
+    id: h.key,
+    name: h.extra?.seriesName ? h.name.replace(`${h.extra.seriesName} · `, "") : h.name,
+    image: h.image,
+    categoryId: "",
+    url: h.url,
+  }));
+
   return (
     <main className="browse">
+      {relayDown && (
+        <div className="banner">
+          Le relais (ton PC à la maison) ne répond pas : il est peut-être éteint, en veille ou hors ligne. Les films ne pourront pas se lancer.
+          <button className="ghost" onClick={checkRelay}>Revérifier</button>
+        </div>
+      )}
+
       <nav className="tabs">
         {TABS.map((t) => (
           <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => setTab(t.id)}>
             {t.label}
           </button>
         ))}
-        <input className="search" placeholder="Rechercher films, séries, chaînes…" type="search" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <button className="ghost small" onClick={() => setManaging(true)} title="Masquer ou épingler des catégories">
+          Catégories
+        </button>
+        <input className="search" type="search" placeholder="Rechercher films, séries, chaînes…" value={query} onChange={(e) => setQuery(e.target.value)} />
       </nav>
 
       {hero && (
@@ -137,25 +268,32 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
         </section>
       )}
 
-      {!query && history.length > 0 && (
+      {!query && histItems.length > 0 && (
         <Row
           title="Reprendre"
-          items={history.map((h) => ({ key: h.key, section: h.section as Section, id: h.key, name: h.name, image: h.image, categoryId: "", url: h.url }))}
-          onOpen={(it) => startPlay({ key: it.key, title: it.name, url: it.url!, image: it.image, section: it.section, live: it.section === "live" })}
-          onRemove={(it) => {
-            removeHistory(playlist.id, it.key);
-            setHistoryTick((t) => t + 1);
+          items={histItems}
+          caption={(it) => history.find((h) => h.key === it.key)?.extra?.seriesName}
+          progress={(it) => {
+            const h = history.find((x) => x.key === it.key);
+            return h?.duration ? h.position / h.duration : undefined;
           }}
+          onOpen={(it) => {
+            const h = history.find((x) => x.key === it.key);
+            if (h) void resumeEntry(h);
+          }}
+          onRemove={(it) => removeHistory(playlist.id, it.key)}
+          removeLabel="Retirer de l'historique"
           action={{
             label: "Tout effacer",
             run: () => {
-              if (window.confirm("Effacer tout l'historique « Reprendre » de cette playlist ?")) {
-                clearHistory(playlist.id);
-                setHistoryTick((t) => t + 1);
-              }
+              if (window.confirm("Effacer tout l'historique « Reprendre » de cette playlist ?")) clearHistory(playlist.id);
             },
           }}
         />
+      )}
+
+      {!query && favs.length > 0 && (
+        <Row title="Ma liste" items={favs} onOpen={open} onRemove={(it) => toggleFavorite(playlist.id, it)} removeLabel="Retirer de Ma liste" />
       )}
 
       {rows.slice(0, rowsShown).map((r) => (
@@ -171,9 +309,74 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
       {total === 0 && <p className="center-msg">{query.trim() ? `Aucun résultat pour « ${query.trim()} ».` : "Rien dans cette section."}</p>}
 
       {selected && (
-        <Detail playlist={playlist} item={selected} onClose={() => setSelected(null)} onPlay={(req) => startPlay(req)} />
+        <Detail
+          playlist={playlist}
+          item={selected}
+          onClose={() => setSelected(null)}
+          onPlay={(req) => startPlay(req)}
+          favorite={{ on: isFavorite(playlist.id, selected.key), toggle: () => toggleFavorite(playlist.id, selected) }}
+        />
       )}
-      {play && <Player request={play} onClose={() => setPlay(null)} />}
+
+      {managing && (
+        <Categories
+          categories={catalog.categories}
+          items={catalog.items}
+          prefs={prefs}
+          initialSection={tab}
+          onSave={(p) => savePlaylistPrefs(playlist.id, p)}
+          onClose={() => setManaging(false)}
+        />
+      )}
+
+      {ask && (
+        <div className="modal center" onClick={() => setAsk(null)}>
+          <div className="tracks-card goto-card" onClick={(e) => e.stopPropagation()}>
+            <h4>{ask.req.title}</h4>
+            <p className="hint">
+              Arrêté à {fmtMin(ask.entry.position)}
+              {ask.entry.duration ? ` sur ${fmtMin(ask.entry.duration)}` : ""}.
+            </p>
+            {ask.entry.duration ? (
+              <span className="card-progress inline">
+                <span style={{ width: `${(ask.entry.position / ask.entry.duration) * 100}%` }} />
+              </span>
+            ) : null}
+            <div className="tracks-actions">
+              <button className="ghost" onClick={() => launch({ ...ask.req, startAt: 0 })}>Recommencer</button>
+              <button className="primary" onClick={() => launch({ ...ask.req, startAt: ask.entry.position })}>Reprendre</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {play && (
+        <Player
+          key={play.key}
+          request={play}
+          onClose={() => setPlay(null)}
+          onProgress={(pos, dur) => savePosition(playlist.id, play.key, pos, dur)}
+          onNext={(next) => launch({ ...next, startAt: 0 })}
+          loadEpg={play.live ? loadEpg : undefined}
+          favorite={
+            play.live
+              ? {
+                  on: isFavorite(playlist.id, play.key),
+                  toggle: () => {
+                    const it = catalog.items.find((i) => i.key === play.key);
+                    if (it) toggleFavorite(playlist.id, it);
+                  },
+                }
+              : undefined
+          }
+        />
+      )}
     </main>
   );
 }
+
+/* Compteur de version pour useSyncExternalStore (incrémenté à chaque changement de la bibliothèque). */
+let libVersion = 0;
+subscribe(() => {
+  libVersion++;
+});

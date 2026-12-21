@@ -30,6 +30,9 @@ elif ! sudo iptables -C INPUT -p tcp --dport "$RELAY_PORT" -j ACCEPT 2>/dev/null
   command -v netfilter-persistent >/dev/null 2>&1 && sudo netfilter-persistent save || true
 fi
 
+echo "==> Docker au démarrage de la machine"
+sudo systemctl enable docker >/dev/null 2>&1 && echo "Docker démarrera automatiquement." || echo "(impossible d'activer Docker au démarrage, à faire à la main)"
+
 echo "==> Code"
 if [ -d "$HOME/marazuliptv" ]; then
   git -C "$HOME/marazuliptv" pull --ff-only
