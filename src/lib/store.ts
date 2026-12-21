@@ -114,3 +114,25 @@ export function pushHistory(e: Omit<HistoryEntry, "at">): void {
     /* storage full or blocked */
   }
 }
+
+export function removeHistory(playlistId: string, key: string): void {
+  try {
+    const all = (JSON.parse(localStorage.getItem(HIST_KEY) ?? "[]") as HistoryEntry[]).filter(
+      (h) => !(h.key === key && h.playlistId === playlistId),
+    );
+    localStorage.setItem(HIST_KEY, JSON.stringify(all));
+    localStorage.removeItem(`mz.resume.${key}`);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearHistory(playlistId: string): void {
+  try {
+    const all = JSON.parse(localStorage.getItem(HIST_KEY) ?? "[]") as HistoryEntry[];
+    for (const h of all) if (h.playlistId === playlistId) localStorage.removeItem(`mz.resume.${h.key}`);
+    localStorage.setItem(HIST_KEY, JSON.stringify(all.filter((h) => h.playlistId !== playlistId)));
+  } catch {
+    /* ignore */
+  }
+}

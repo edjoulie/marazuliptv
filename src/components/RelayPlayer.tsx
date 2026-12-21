@@ -5,6 +5,7 @@ import { getPrefs, setPrefs } from "../lib/store";
 import { langLabel, normLang } from "../lib/lang";
 import { diag, redact, sendDiag } from "../lib/diag";
 import type { TrackPrefs } from "../lib/types";
+import { getSubDelay, getSubStyle, parseTime, saveSubDelay, saveSubStyle, type SubStyle } from "../lib/subStyle";
 
 const fmt = (s: number) => {
   if (!Number.isFinite(s) || s < 0) s = 0;
@@ -39,6 +40,11 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
   const [error, setError] = useState<string | null>(null);
   const [cueText, setCueText] = useState("");
   const [scrub, setScrub] = useState<number | null>(null);
+  const [subStyle, setSubStyle] = useState<SubStyle>(getSubStyle);
+  const [subDelay, setSubDelay] = useState(() => getSubDelay(request.key));
+  const subDelayRef = useRef(subDelay);
+  const [stylePanel, setStylePanel] = useState(false);
+  const [goto, setGoto] = useState<string | null>(null);
 
   const duration = probe?.duration ?? null;
 
@@ -155,7 +161,8 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
     if (!v || !sess) return;
     const abs = v.currentTime + sess.offset;
     setNow(abs);
-    const cue = cuesRef.current.find((c) => c.start <= abs && abs < c.end);
+    const t = abs - subDelayRef.current;
+    const cue = cuesRef.current.find((c) => c.start <= t && t < c.end);
     setCueText(cue ? cue.text.replace(/<[^>]+>/g, "") : "");
     if (!request.live && Math.floor(abs) % 10 === 0) localStorage.setItem(resumeKey(request.key), String(Math.floor(abs)));
   };
@@ -218,6 +225,29 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
   };
   const cancelPanel = () => setPanel(false);
 
+  /** Décalage des sous-titres : + = ils apparaissent plus tard. Appliqué tout de suite, sans relancer le flux. */
+  const shiftSubs = (d: number) => {
+    const v = Math.round((subDelayRef.current + d) * 10) / 10;
+    subDelayRef.current = v;
+    setSubDelay(v);
+    saveSubDelay(request.key, v);
+  };
+  const resetSubs = () => shiftSubs(-subDelayRef.current);
+  const updateStyle = (patch: Partial<SubStyle>) =>
+    setSubStyle((cur) => {
+      const next = { ...cur, ...patch };
+      saveSubStyle(next);
+      return next;
+    });
+
+  const submitGoto = () => {
+    if (goto === null) return;
+    const t = parseTime(goto);
+    if (t === null) return;
+    setGoto(null);
+    if (probe && duration) void startAt(Math.min(t, duration - 5), audio, sub, probe);
+  };
+
   /** Applique audio + sous-titres en une seule relance du flux, puis ferme le panneau. */
   const confirmPanel = () => {
     setPanel(false);
@@ -252,14 +282,20 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (goto !== null || (e.target as HTMLElement)?.tagName === "INPUT") return;
       if (e.key === "Escape") {
-        if (panel) cancelPanel();
+        if (stylePanel) setStylePanel(false);
+        else if (panel) cancelPanel();
         else if (!document.fullscreenElement) onClose();
       } else if (panel && e.key === "Enter") {
         e.preventDefault();
         confirmPanel();
-      } else if (panel) {
+      } else if (panel || stylePanel) {
         return;
+      } else if (e.key === "g" || e.key === "G") {
+        shiftSubs(-0.1);
+      } else if (e.key === "h" || e.key === "H") {
+        shiftSubs(0.1);
       } else if (e.key === " ") {
         e.preventDefault();
         togglePlay();
@@ -309,7 +345,11 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
         onCanPlay={() => setLoading(false)}
         onError={onVideoError}
       />
-      {cueText && <div className="relay-cue">{cueText}</div>}
+      {cueText && (
+        <div className={`relay-cue size-${subStyle.size} color-${subStyle.color} bg-${subStyle.bg} pos-${subStyle.pos}`}>
+          <span>{cueText}</span>
+        </div>
+      )}
       {loading && !error && <div className="relay-spinner" aria-label="Chargement" />}
 
       <div className={`relay-top ${controls ? "" : "hidden"}`}>
@@ -343,13 +383,21 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
               <button onClick={() => seekBy(30)} aria-label="Avancer de 30 secondes">30↻</button>
             </>
           ) : null}
-          <span className="relay-time">
-            {fmt(shown)}
-            {duration ? ` / ${fmt(duration)}` : ""}
-          </span>
+          {duration ? (
+            <button className="relay-time" onClick={() => setGoto("")} title="Aller à un moment précis">
+              {fmt(shown)} / {fmt(duration)}
+            </button>
+          ) : (
+            <span className="relay-time">{fmt(shown)}</span>
+          )}
           <span className="spacer" />
           {(audioList.length > 1 || subList.length > 0) && (
             <button className="relay-tracks-btn" onClick={openPanel}>Audio & sous-titres</button>
+          )}
+          {sub !== null && (
+            <button className="relay-tracks-btn" onClick={() => setStylePanel(true)} aria-label="Réglages des sous-titres">
+              Aa{subDelay ? ` ${subDelay > 0 ? "+" : ""}${subDelay.toFixed(1)}s` : ""}
+            </button>
           )}
           <button onClick={fullscreen} aria-label="Plein écran">⛶</button>
         </div>
@@ -394,6 +442,100 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
               <button className="primary" onClick={confirmPanel}>Valider</button>
             </div>
           </div>
+        </div>
+      )}
+      {stylePanel && (
+        <div className="tracks-panel" onClick={() => setStylePanel(false)}>
+          <div className="tracks-card sub-settings" onClick={(e) => e.stopPropagation()}>
+            <div className="full">
+              <h4>Décalage des sous-titres</h4>
+              <div className="seg">
+                <button onClick={() => shiftSubs(-1)}>−1 s</button>
+                <button onClick={() => shiftSubs(-0.1)}>−0,1 s</button>
+                <strong className="delay">{subDelay > 0 ? "+" : ""}{subDelay.toFixed(1).replace(".", ",")} s</strong>
+                <button onClick={() => shiftSubs(0.1)}>+0,1 s</button>
+                <button onClick={() => shiftSubs(1)}>+1 s</button>
+                {subDelay !== 0 && <button onClick={resetSubs}>Remettre à 0</button>}
+              </div>
+              <p className="hint">« + » si les sous-titres arrivent trop tôt, « − » s'ils arrivent trop tard. Raccourcis clavier : G / H. Mémorisé pour cette vidéo.</p>
+            </div>
+            <div>
+              <h4>Taille</h4>
+              <div className="seg">
+                {(["s", "m", "l", "xl"] as const).map((v) => (
+                  <button key={v} className={subStyle.size === v ? "on" : ""} onClick={() => updateStyle({ size: v })}>
+                    {{ s: "Petite", m: "Normale", l: "Grande", xl: "Très grande" }[v]}
+                  </button>
+                ))}
+              </div>
+              <h4>Couleur</h4>
+              <div className="seg">
+                {(["white", "yellow"] as const).map((v) => (
+                  <button key={v} className={subStyle.color === v ? "on" : ""} onClick={() => updateStyle({ color: v })}>
+                    {{ white: "Blanc", yellow: "Jaune" }[v]}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <h4>Fond</h4>
+              <div className="seg">
+                {(["none", "soft", "solid"] as const).map((v) => (
+                  <button key={v} className={subStyle.bg === v ? "on" : ""} onClick={() => updateStyle({ bg: v })}>
+                    {{ none: "Aucun", soft: "Léger", solid: "Opaque" }[v]}
+                  </button>
+                ))}
+              </div>
+              <h4>Position</h4>
+              <div className="seg">
+                {(["low", "high"] as const).map((v) => (
+                  <button key={v} className={subStyle.pos === v ? "on" : ""} onClick={() => updateStyle({ pos: v })}>
+                    {{ low: "En bas", high: "Plus haut" }[v]}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className={`sub-preview relay-cue size-${subStyle.size} color-${subStyle.color} bg-${subStyle.bg}`}>
+              <span>Aperçu des sous-titres</span>
+            </div>
+            <div className="tracks-actions">
+              <button className="primary" onClick={() => setStylePanel(false)}>Fermer</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {goto !== null && (
+        <div className="tracks-panel" onClick={() => setGoto(null)}>
+          <form
+            className="tracks-card goto-card"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitGoto();
+            }}
+          >
+            <h4>Aller à…</h4>
+            <input
+              autoFocus
+              inputMode="text"
+              placeholder="ex. 1:05:30, 1h05 ou 65"
+              value={goto}
+              onChange={(e) => setGoto(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && setGoto(null)}
+            />
+            <p className="hint">
+              {goto && parseTime(goto) === null
+                ? "Format non reconnu."
+                : goto
+                  ? `→ ${fmt(Math.min(parseTime(goto) ?? 0, (duration ?? 0) - 5))} sur ${fmt(duration ?? 0)}`
+                  : "Un nombre seul = des minutes."}
+            </p>
+            <div className="tracks-actions">
+              <button type="button" className="ghost" onClick={() => setGoto(null)}>Annuler</button>
+              <button type="submit" className="primary" disabled={!goto || parseTime(goto) === null}>Aller</button>
+            </div>
+          </form>
         </div>
       )}
     </div>

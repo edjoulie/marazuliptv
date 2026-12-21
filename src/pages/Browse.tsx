@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Catalog, Item, Playlist, Section } from "../lib/types";
-import { getHistory, loadCatalog, pushHistory } from "../lib/store";
+import { clearHistory, getHistory, loadCatalog, pushHistory, removeHistory } from "../lib/store";
 import { CorsError } from "../lib/xtream";
 import Row from "../components/Row";
 import Detail from "../components/Detail";
@@ -13,6 +13,16 @@ const TABS: { id: Section; label: string }[] = [
 ];
 
 const PAGE = 10;
+const SECTION_LABEL: Record<Section, string> = { movie: "Films", series: "Séries", live: "TV en direct" };
+
+/** Minuscules, sans accents ni ponctuation : « Élysée » trouve « elysee ». */
+const norm = (s: string) =>
+  s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
 
 export default function Browse({ playlist }: { playlist: Playlist }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -46,9 +56,23 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
 
   const { rows, hero, total } = useMemo(() => {
     if (!catalog) return { rows: [], hero: null, total: 0 };
-    const q = query.trim().toLowerCase();
-    const items = catalog.items.filter((i) => i.section === tab && (!q || i.name.toLowerCase().includes(q)));
-    if (q) return { rows: [{ id: "search", name: `Résultats (${items.length})`, items: items.slice(0, 200) }], hero: null, total: items.length };
+    const words = norm(query).split(" ").filter(Boolean);
+    if (words.length) {
+      // Recherche dans tout le catalogue : films, séries et chaînes, tous les mots doivent figurer.
+      const found = catalog.items.filter((i) => {
+        const n = norm(i.name);
+        return words.every((w) => n.includes(w));
+      });
+      const order: Section[] = [tab, ...(["movie", "series", "live"] as Section[]).filter((s) => s !== tab)];
+      const rows = order
+        .map((sec) => {
+          const items = found.filter((i) => i.section === sec);
+          return { id: `search:${sec}`, name: `${SECTION_LABEL[sec]} (${items.length})`, items: items.slice(0, 300) };
+        })
+        .filter((r) => r.items.length);
+      return { rows, hero: null, total: found.length };
+    }
+    const items = catalog.items.filter((i) => i.section === tab);
     const byCat = new Map<string, Item[]>();
     for (const it of items) {
       const list = byCat.get(it.categoryId);
@@ -95,7 +119,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
             {t.label}
           </button>
         ))}
-        <input className="search" placeholder="Rechercher…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input className="search" placeholder="Rechercher films, séries, chaînes…" type="search" value={query} onChange={(e) => setQuery(e.target.value)} />
       </nav>
 
       {hero && (
@@ -118,6 +142,19 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
           title="Reprendre"
           items={history.map((h) => ({ key: h.key, section: h.section as Section, id: h.key, name: h.name, image: h.image, categoryId: "", url: h.url }))}
           onOpen={(it) => startPlay({ key: it.key, title: it.name, url: it.url!, image: it.image, section: it.section, live: it.section === "live" })}
+          onRemove={(it) => {
+            removeHistory(playlist.id, it.key);
+            setHistoryTick((t) => t + 1);
+          }}
+          action={{
+            label: "Tout effacer",
+            run: () => {
+              if (window.confirm("Effacer tout l'historique « Reprendre » de cette playlist ?")) {
+                clearHistory(playlist.id);
+                setHistoryTick((t) => t + 1);
+              }
+            },
+          }}
         />
       )}
 
@@ -131,7 +168,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
           </button>
         </div>
       )}
-      {total === 0 && <p className="center-msg">Rien dans cette section.</p>}
+      {total === 0 && <p className="center-msg">{query.trim() ? `Aucun résultat pour « ${query.trim()} ».` : "Rien dans cette section."}</p>}
 
       {selected && (
         <Detail playlist={playlist} item={selected} onClose={() => setSelected(null)} onPlay={(req) => startPlay(req)} />

@@ -340,7 +340,10 @@ const server = http.createServer(async (req, res) => {
       const previous = byUser.get(auth.userId);
       if (previous) await stopSession(previous);
       const offset = copy ? await keyframeBefore(body.url, start) : start;
-      const s = startSession(auth, { ...body, start }, offset);
+      // Copied video can only begin on a keyframe. Start audio and subtitles there too
+      // (0.1 s after, so the seek lands on that very keyframe): picture and sound stay in sync.
+      const seekAt = copy && offset > 0 && offset < start ? offset + 0.1 : start;
+      const s = startSession(auth, { ...body, start: seekAt }, offset);
       return json(res, 200, { id: s.id, offset });
     }
     if (url.pathname === "/stop") {
