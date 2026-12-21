@@ -2,9 +2,11 @@ services:
   relay:
     build: .
     restart: unless-stopped
-    ports:
-      - "${RELAY_PORT:-80}:8080"
+    # Réseau de l'hôte : le relais sort sur internet exactement comme le PC/la VM
+    # (évite les soucis de réseau Docker : sous-réseau en conflit, pare-feu, DNS).
+    network_mode: host
     environment:
+      PORT: ${RELAY_PORT:-80}
       SUPABASE_URL: https://zbauemaunmsrfugbcoud.supabase.co
       SUPABASE_ANON_KEY: sb_publishable_xkZ_NFjZQvqMygHs0XnozQ_S5SJW3v-
       ALLOWED_ORIGINS: http://tv.lhib.io

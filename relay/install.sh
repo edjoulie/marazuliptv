@@ -17,7 +17,7 @@ else
 fi
 
 echo "==> Port $RELAY_PORT libre ?"
-if sudo ss -ltnH "sport = :$RELAY_PORT" | grep -q . && ! sudo docker ps --format '{{.Ports}}' | grep -q ":$RELAY_PORT->"; then
+if sudo ss -ltnH "sport = :$RELAY_PORT" | grep -q . && ! sudo docker ps --filter name=relay -q | grep -q .; then
   echo "ERREUR : le port $RELAY_PORT est déjà utilisé :"; sudo ss -ltnp "sport = :$RELAY_PORT"
   echo "Relance avec un autre port, par ex. : curl ... | RELAY_PORT=8081 bash"; exit 1
 fi
