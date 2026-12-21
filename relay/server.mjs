@@ -134,14 +134,14 @@ async function probe(url) {
       forced: !!s.disposition?.forced,
     }));
   const duration = Number(info.format?.duration);
-  // Interlaced source (TV channels in 1080i): browsers often fail on copied interlaced H.264,
-  // so sessions on this URL are deinterlaced and re-encoded, whatever the client asks.
+  // Interlaced source (TV channels in 1080i): remembered so that, if re-encoding is requested,
+  // the picture is also deinterlaced.
   const interlaced = !!v && !!v.field_order && !["progressive", "unknown"].includes(v.field_order);
   interlacedByUrl.set(url, interlaced);
   console.log(
     `[diag] probe ${(url.split("?")[0].split("/").pop().match(/\.(\w{1,5})$/) || [, "?"])[1]} -> video=${v ? `${v.codec_name} ${v.profile || ""} ${v.width}x${v.height} ${v.field_order || "?"} ${v.pix_fmt || ""} level=${v.level}` : "aucune"} audio=${audio.map((a) => a.codec).join(",")}`,
   );
-  if (interlaced) console.log(`[diag] source entrelacée (${v.field_order}, ${v.codec_name} ${v.width}x${v.height}) : désentrelacement`);
+  if (interlaced) console.log(`[diag] source entrelacée (${v.field_order}, ${v.codec_name} ${v.width}x${v.height}) : copiée telle quelle, désentrelacée seulement en mode compatibilité`);
   return {
     duration: Number.isFinite(duration) && duration > 0 ? duration : null,
     video: v ? { codec: v.codec_name, width: v.width, height: v.height, fieldOrder: v.field_order || null, pixFmt: v.pix_fmt || null } : null,
@@ -234,8 +234,10 @@ async function seekProbe(url, start, audio) {
 
 function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec = "h264", transcode = false }, offset = start, absolute = false) {
   const id = crypto.randomBytes(16).toString("hex");
+  // Interlaced H.264 is copied as is (Chrome decodes it): re-encoding costs far too much CPU on a
+  // small server (an Atom cannot re-encode 1080i in real time). Re-encoding only on request.
   const deint = interlacedByUrl.get(url) === true;
-  const copy = COPY_VIDEO.has(videoCodec) && !transcode && !deint;
+  const copy = COPY_VIDEO.has(videoCodec) && !transcode;
   const args = ["-hide_banner", "-loglevel", "error", "-user_agent", UA];
   if (/^https?:/.test(url)) args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5");
   if (absolute) {
@@ -254,9 +256,11 @@ function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec 
   } else {
     // Compatibility mode: deinterlace (TV channels are often 1080i, which Chrome cannot decode),
     // cap at 720p so a modest PC keeps up in real time, keyframe every ~2 s for quick starts.
+    // Light settings so a modest CPU keeps up: 540p max, ultrafast, multithreaded.
     args.push(
-      "-vf", "yadif=mode=send_frame:deint=interlaced,scale=-2:'min(720,ih)'",
-      "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-g", "48", "-sc_threshold", "0",
+      "-vf", `${deint ? "yadif=mode=send_frame," : ""}scale=-2:'min(540,ih)':flags=fast_bilinear`,
+      "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "24", "-pix_fmt", "yuv420p",
+      "-g", "50", "-sc_threshold", "0", "-threads", "0",
     );
   }
   args.push("-c:a", "aac", "-b:a", "192k", "-ac", "2");

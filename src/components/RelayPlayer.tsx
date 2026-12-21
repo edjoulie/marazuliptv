@@ -490,7 +490,7 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
           {(audioList.length > 1 || subList.length > 0) && (
             <button className="relay-tracks-btn" onClick={openPanel}>Audio & sous-titres</button>
           )}
-          {compat && <span className="compat-badge" title="La vidéo est réencodée par le relais pour être lisible ici (qualité 720p max).">Mode compatibilité</span>}
+          {compat && <span className="compat-badge" title="La vidéo est réencodée par le relais pour être lisible ici (qualité réduite, 540p max).">Mode compatibilité</span>}
           {sub !== null && (
             <button className="relay-tracks-btn" onClick={() => setStylePanel(true)} aria-label="Réglages des sous-titres">
               Aa{subDelay ? ` ${subDelay > 0 ? "+" : ""}${subDelay.toFixed(1)}s` : ""}
@@ -673,14 +673,14 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
   );
 }
 
-/** Entrelacé (TV en 1080i) ou 10 bits en H.264 : non décodable par Chrome. */
+/** H.264 10 bits, HEVC ou autre format que ce navigateur ne décode pas.
+ *  (L'entrelacé est lu tel quel : le réencoder coûte trop cher au serveur.) */
 function needsTranscode(v: { codec: string; fieldOrder?: string | null; pixFmt?: string | null }): boolean {
-  const interlaced = !!v.fieldOrder && !/^(progressive|unknown)$/.test(v.fieldOrder);
   const tenBitH264 = v.codec === "h264" && !!v.pixFmt && /10|12/.test(v.pixFmt);
   // HEVC (H.265) : lisible seulement si ce navigateur / cet appareil le décode (souvent pas sous Linux).
   const hevcUnsupported = v.codec === "hevc" && !document.createElement("video").canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"');
   const other = !["h264", "hevc"].includes(v.codec) && !document.createElement("video").canPlayType(`video/mp4; codecs="${v.codec === "av1" ? "av01.0.08M.08" : v.codec}"`);
-  return interlaced || tenBitH264 || hevcUnsupported || other;
+  return tenBitH264 || hevcUnsupported || other;
 }
 
 /** .m3u8 <-> .ts pour une chaîne Xtream (/live/user/pass/id.ext). */
