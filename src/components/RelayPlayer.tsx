@@ -27,6 +27,8 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
   const srcUrl = useRef(request.url);
   /** Mode compatibilité : le relais réencode la vidéo (entrelacée, 10 bits, HEVC…). */
   const transcode = useRef(false);
+  /** Une seule relance automatique après une coupure du flux. */
+  const retried = useRef(false);
   const [compat, setCompat] = useState(false);
   /** Le navigateur a imposé le muet (lecture relancée sans clic) : on propose de réactiver le son. */
   const [mutedByBrowser, setMutedByBrowser] = useState(false);
@@ -255,8 +257,20 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
   const onVideoError = () => {
     const v = video.current;
     diag("relay.video.error", { code: v?.error?.code, message: v?.error?.message });
+    // Flux coupé (code 2 réseau) ou flux vide (code 4 sur une vidéo que ce navigateur sait décoder) :
+    // c'est le relais ou le serveur IPTV qui a lâché, pas le format. On relance une fois au même endroit.
+    const decodable = !!probe?.video && !needsTranscode(probe.video) && probe.video.codec === "h264" && !isInterlaced(probe.video);
+    if (probe && !retried.current && (v?.error?.code === 2 || (v?.error?.code === 4 && decodable))) {
+      retried.current = true;
+      diag("relay.retry", { code: v?.error?.code, at: nowRef.current });
+      // Le fournisseur IPTV limite les connexions (429 Too Many Requests) : on laisse passer 8 s.
+      setLoading(true);
+      const at = request.live ? 0 : nowRef.current;
+      window.setTimeout(() => void startAt(at, audio, sub, probe), 8000);
+      return;
+    }
     // Erreur de décodage ou format refusé : on réessaie une fois en mode compatibilité (réencodage).
-    if (probe && !transcode.current && (v?.error?.code === 3 || v?.error?.code === 4)) {
+    if (probe && !transcode.current && !decodable && (v?.error?.code === 3 || v?.error?.code === 4)) {
       transcode.current = true;
       setCompat(true);
       diag("relay.transcode", { reason: "error", code: v?.error?.code });

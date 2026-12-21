@@ -347,7 +347,22 @@ const server = http.createServer(async (req, res) => {
         proc = spawnFfmpeg(s);
       }
       s.reader = res;
+      // N'envoie le 200 qu'une fois les premiers octets reçus : si ffmpeg échoue tout de suite
+      // (ex. 429 Too Many Requests du fournisseur), le navigateur reçoit une vraie erreur.
+      const first = await new Promise((resolve) => {
+        const onData = (chunk) => { proc.stdout.pause(); cleanup(); resolve(chunk); };
+        const onClose = () => { cleanup(); resolve(null); };
+        const cleanup = () => { proc.stdout.off("data", onData); proc.off("close", onClose); };
+        proc.stdout.once("data", onData);
+        proc.once("close", onClose);
+      });
+      if (!first) {
+        if (s.reader === res) s.reader = null;
+        const busy = /429|Too Many Requests/i.test(s.stderr || "");
+        return json(res, busy ? 429 : 502, { error: busy ? "fournisseur IPTV : trop de connexions, réessaie dans une minute" : "flux IPTV indisponible" });
+      }
       res.writeHead(200, { "Content-Type": "video/mp4", "Cache-Control": "no-store" });
+      res.write(first);
       proc.stdout.pipe(res);
       proc.on("close", () => res.end());
       res.on("close", () => {
