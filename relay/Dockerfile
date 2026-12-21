@@ -1,7 +1,9 @@
 FROM node:22-alpine
 RUN apk add --no-cache ffmpeg
 WORKDIR /app
-COPY --chmod=644 server.mjs .
+COPY server.mjs .
+# Lisible par l'utilisateur node quels que soient les droits du fichier sur la machine hôte
+RUN chmod 644 /app/server.mjs
 USER node
 EXPOSE 8080
 CMD ["node", "server.mjs"]
