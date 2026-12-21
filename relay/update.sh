@@ -3,11 +3,14 @@
 # Usage : RELAY_PORT=8081 bash ~/marazuliptv/relay/update.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-git fetch -q origin main
-if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] && [ "${1:-}" != "--force" ]; then
+# Les commandes git tournent sous le propriétaire du dossier (pas root), pour ne pas lui retirer ses droits.
+OWNER="$(stat -c %U .)"
+g() { if [ "$(id -un)" = "$OWNER" ]; then git "$@"; else sudo -u "$OWNER" git "$@"; fi; }
+g fetch -q origin main
+if [ "$(g rev-parse HEAD)" = "$(g rev-parse origin/main)" ] && [ "${1:-}" != "--force" ]; then
   exit 0
 fi
-git pull -q --ff-only
+g pull -q --ff-only
 cd relay
 RELAY_PORT="${RELAY_PORT:-80}" docker compose up -d --build
-echo "$(date -Is) relais mis à jour : $(git rev-parse --short HEAD)"
+echo "$(date -Is) relais mis à jour : $(g rev-parse --short HEAD)"
