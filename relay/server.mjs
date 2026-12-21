@@ -159,7 +159,7 @@ function parseVtt(session) {
     if (!m) continue;
     const toSec = (t) => t.split(":").reduce((acc, x) => acc * 60 + Number(x), 0);
     const text = lines.slice(i + 1).join("\n").trim();
-    if (text) session.cues.push({ start: toSec(m[1]), end: toSec(m[2]), text });
+    if (text) session.cues.push({ start: toSec(m[1]) + session.offset, end: toSec(m[2]) + session.offset, text });
   }
 }
 
@@ -191,7 +191,7 @@ async function keyframeBefore(url, start) {
   }
 }
 
-function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec = "h264" }) {
+function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec = "h264" }, offset = start) {
   const previous = byUser.get(auth.userId);
   if (previous) stopSession(previous);
 
@@ -200,9 +200,9 @@ function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec 
   const args = ["-hide_banner", "-loglevel", "error", "-user_agent", UA];
   if (/^https?:/.test(url)) args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5");
   if (start > 0) args.push("-ss", String(start));
-  // Keep source timestamps: video starts on the keyframe before `start`, and the player reads
-  // the true position from the media itself (subtitles stay in sync).
-  args.push("-copyts", "-i", url);
+  // Output timestamps start at 0 = `offset` (keyframe before `start` when video is copied).
+  // Subtitle cues are shifted back to absolute time with that same offset (see parseVtt).
+  args.push("-i", url);
   // Output 1: fragmented MP4 (video copied when possible, audio -> AAC stereo)
   args.push("-map", "0:v:0", "-map", `0:a:${Number(audio)}?`);
   if (copy) {
@@ -218,18 +218,8 @@ function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec 
     args.push("-map", `0:s:${Number(sub)}`, "-c:s", "webvtt", "-f", "webvtt", "pipe:3");
   }
 
-  const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe", "pipe"] });
-  const session = { id, userId: auth.userId, proc, cues: [], vttBuf: "", stderr: "", ended: false, reader: false, created: Date.now() };
-  proc.stderr.on("data", (d) => (session.stderr = (session.stderr + d).slice(-4000)));
-  proc.stdio[3]?.on("data", (d) => {
-    session.vttBuf += d.toString("utf8");
-    parseVtt(session);
-  });
-  proc.on("close", () => {
-    session.ended = true;
-    session.vttBuf += "\n\n";
-    parseVtt(session);
-  });
+  const session = { id, userId: auth.userId, args, offset, proc: null, cues: [], vttBuf: "", stderr: "", ended: false, reader: null, created: Date.now() };
+  spawnFfmpeg(session);
   sessions.set(id, session);
   byUser.set(auth.userId, id);
   // Drop sessions nobody connected to.
@@ -237,6 +227,28 @@ function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec 
     if (sessions.get(id) && !session.reader) stopSession(id);
   }, 60_000);
   return session;
+}
+
+/** (Re)starts ffmpeg for a session. Used again when the browser reopens the video URL. */
+function spawnFfmpeg(session) {
+  const proc = spawn("ffmpeg", session.args, { stdio: ["ignore", "pipe", "pipe", "pipe"] });
+  session.proc = proc;
+  session.cues = [];
+  session.vttBuf = "";
+  session.ended = false;
+  proc.stderr.on("data", (d) => (session.stderr = (session.stderr + d).slice(-4000)));
+  proc.stdio[3]?.on("data", (d) => {
+    if (session.proc !== proc) return;
+    session.vttBuf += d.toString("utf8");
+    parseVtt(session);
+  });
+  proc.on("close", () => {
+    if (session.proc !== proc) return;
+    session.ended = true;
+    session.vttBuf += "\n\n";
+    parseVtt(session);
+  });
+  return proc;
 }
 
 /* ------------------------------------------------------------------- server */
@@ -258,18 +270,31 @@ const server = http.createServer(async (req, res) => {
         const since = Number(url.searchParams.get("since") || 0);
         return json(res, 200, { cues: s.cues.slice(since), next: s.cues.length, done: s.ended });
       }
-      if (s.reader) return json(res, 409, { error: "flux déjà lu" });
-      s.reader = true;
-      res.writeHead(200, { "Content-Type": "video/mp4", "Cache-Control": "no-store" });
-      s.proc.stdout.pipe(res);
-      s.proc.on("close", () => res.end());
-      res.on("close", () => {
+      // Some browsers (Chrome on Android in particular) open the video URL a second time:
+      // restart ffmpeg for the new connection instead of refusing it.
+      let proc = s.proc;
+      if (s.reader) {
         try {
-          s.proc.kill("SIGKILL");
+          s.reader.destroy();
+          proc.kill("SIGKILL");
         } catch {
           /* ignore */
         }
-        setTimeout(() => sessions.get(s.id) === s && stopSession(s.id), 30 * 60_000);
+        proc = spawnFfmpeg(s);
+      }
+      s.reader = res;
+      res.writeHead(200, { "Content-Type": "video/mp4", "Cache-Control": "no-store" });
+      proc.stdout.pipe(res);
+      proc.on("close", () => res.end());
+      res.on("close", () => {
+        if (s.reader !== res) return; // replaced by a newer connection
+        s.reader = null;
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          /* ignore */
+        }
+        setTimeout(() => sessions.get(s.id) === s && !s.reader && stopSession(s.id), 30 * 60_000);
       });
       return;
     }
@@ -292,7 +317,7 @@ const server = http.createServer(async (req, res) => {
       const copy = COPY_VIDEO.has(body.videoCodec || "h264");
       // Re-encoded video starts exactly at `start`; copied video starts on the previous keyframe.
       const offset = copy ? await keyframeBefore(body.url, start) : start;
-      const s = startSession(auth, { ...body, start });
+      const s = startSession(auth, { ...body, start }, offset);
       return json(res, 200, { id: s.id, offset });
     }
     if (url.pathname === "/stop") {
