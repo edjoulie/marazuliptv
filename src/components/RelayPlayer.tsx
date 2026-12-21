@@ -21,6 +21,8 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
   const video = useRef<HTMLVideoElement>(null);
   const prefs = useRef<TrackPrefs>({ audio_lang: null, subtitle_lang: null });
   const sessionRef = useRef<{ id: string; offset: number } | null>(null);
+  const seekTimer = useRef<number | undefined>(undefined);
+  const pendingSeek = useRef<number | null>(null);
   const cuesRef = useRef<Cue[]>([]);
   const hideTimer = useRef<number | undefined>(undefined);
 
@@ -41,14 +43,19 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
   const duration = probe?.duration ?? null;
 
   /* ------------------------------------------------------------ start / seek */
+  const startSeq = useRef(0);
   const startAt = useCallback(
     async (t: number, a: number, s: number | null, p: ProbeResult) => {
+      const seq = ++startSeq.current;
+      window.clearTimeout(seekTimer.current);
+      pendingSeek.current = null;
       setLoading(true);
       setError(null);
       cuesRef.current = [];
       setCueText("");
       try {
         const sess = await relaySession({ url: request.url, audio: a, sub: s, start: Math.max(0, Math.floor(t)), videoCodec: p.video?.codec });
+        if (seq !== startSeq.current) return; // a newer request replaced this one
         diag("relay.session", { start: t, offset: sess.offset, audio: a, sub: s });
         sessionRef.current = sess;
         setNow(sess.offset);
@@ -60,6 +67,9 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
           return v.play();
         });
       } catch (e) {
+        if (seq !== startSeq.current) return;
+        const name = (e as Error).name;
+        if (name === "AbortError") return; // play() interrupted by a newer load: not an error
         const raw = redact((e as Error).message);
         diag("relay.error", raw);
         setError(friendly(raw));
@@ -173,13 +183,16 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
     showControls();
   };
 
+  /** Seeks are grouped: several taps on ±10/30 s, or a drag, open a single new stream
+   *  ~0.8 s after the last one (each new stream is a new connection to the IPTV server). */
+  const seekBy = (delta: number) => seekTo((pendingSeek.current ?? now) + delta);
   const seekTo = (t: number) => {
     if (!probe || !duration) return;
     const target = Math.min(Math.max(0, t), duration - 1);
     const sess = sessionRef.current;
     const v = video.current;
     // Small jump forward inside what is already buffered: no need to restart the stream.
-    if (sess && v && target > now) {
+    if (pendingSeek.current === null && sess && v && target > now) {
       const rel = target - sess.offset;
       for (let i = 0; i < v.buffered.length; i++) {
         if (rel >= v.buffered.start(i) && rel < v.buffered.end(i) - 1) {
@@ -188,7 +201,13 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
         }
       }
     }
-    void startAt(target, audio, sub, probe);
+    pendingSeek.current = target;
+    setNow(target);
+    window.clearTimeout(seekTimer.current);
+    seekTimer.current = window.setTimeout(() => {
+      pendingSeek.current = null;
+      void startAt(target, audio, sub, probe);
+    }, 800);
   };
 
   /** Ouvre le panneau avec une copie des pistes en cours : rien ne change tant qu'on ne valide pas. */
@@ -244,8 +263,8 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
       } else if (e.key === " ") {
         e.preventDefault();
         togglePlay();
-      } else if (e.key === "ArrowRight") seekTo(now + 10);
-      else if (e.key === "ArrowLeft") seekTo(now - 10);
+      } else if (e.key === "ArrowRight") seekBy(10);
+      else if (e.key === "ArrowLeft") seekBy(-10);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -320,8 +339,8 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
           <button onClick={togglePlay} aria-label={playing ? "Pause" : "Lecture"}>{playing ? "❚❚" : "▶"}</button>
           {duration ? (
             <>
-              <button onClick={() => seekTo(now - 10)} aria-label="Reculer de 10 secondes">↺10</button>
-              <button onClick={() => seekTo(now + 30)} aria-label="Avancer de 30 secondes">30↻</button>
+              <button onClick={() => seekBy(-10)} aria-label="Reculer de 10 secondes">↺10</button>
+              <button onClick={() => seekBy(30)} aria-label="Avancer de 30 secondes">30↻</button>
             </>
           ) : null}
           <span className="relay-time">

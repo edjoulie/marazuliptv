@@ -165,14 +165,34 @@ function parseVtt(session) {
 
 function stopSession(id) {
   const s = sessions.get(id);
-  if (!s) return;
+  if (!s) return Promise.resolve();
+  sessions.delete(id);
+  if (byUser.get(s.userId) === id) byUser.delete(s.userId);
   try {
-    s.proc.kill("SIGKILL");
+    s.reader?.destroy();
   } catch {
     /* ignore */
   }
-  sessions.delete(id);
-  if (byUser.get(s.userId) === id) byUser.delete(s.userId);
+  return killAndWait(s.proc);
+}
+
+/** Kills ffmpeg and waits until it has really exited, so its IPTV connection is closed
+ *  before a new one opens (IPTV accounts allow few simultaneous connections). */
+function killAndWait(proc) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, 3000);
+    proc.once("close", () => {
+      clearTimeout(t);
+      resolve();
+    });
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      clearTimeout(t);
+      resolve();
+    }
+  });
 }
 
 /** Keyframe at or before `start`: where a copied (not re-encoded) video will actually begin. */
@@ -192,9 +212,6 @@ async function keyframeBefore(url, start) {
 }
 
 function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec = "h264" }, offset = start) {
-  const previous = byUser.get(auth.userId);
-  if (previous) stopSession(previous);
-
   const id = crypto.randomBytes(16).toString("hex");
   const copy = COPY_VIDEO.has(videoCodec);
   const args = ["-hide_banner", "-loglevel", "error", "-user_agent", UA];
@@ -274,12 +291,15 @@ const server = http.createServer(async (req, res) => {
       // restart ffmpeg for the new connection instead of refusing it.
       let proc = s.proc;
       if (s.reader) {
+        const old = s.reader;
+        s.reader = null;
         try {
-          s.reader.destroy();
-          proc.kill("SIGKILL");
+          old.destroy();
         } catch {
           /* ignore */
         }
+        await killAndWait(proc);
+        if (sessions.get(s.id) !== s) return json(res, 404, { error: "session inconnue ou expirée" });
         proc = spawnFfmpeg(s);
       }
       s.reader = res;
@@ -316,13 +336,16 @@ const server = http.createServer(async (req, res) => {
       const start = Math.max(0, Number(body.start) || 0);
       const copy = COPY_VIDEO.has(body.videoCodec || "h264");
       // Re-encoded video starts exactly at `start`; copied video starts on the previous keyframe.
+      // One IPTV connection at a time: close the previous stream before probing/opening the next one.
+      const previous = byUser.get(auth.userId);
+      if (previous) await stopSession(previous);
       const offset = copy ? await keyframeBefore(body.url, start) : start;
       const s = startSession(auth, { ...body, start }, offset);
       return json(res, 200, { id: s.id, offset });
     }
     if (url.pathname === "/stop") {
       const id = byUser.get(auth.userId);
-      if (id) stopSession(id);
+      if (id) await stopSession(id);
       return json(res, 200, { ok: true });
     }
     return json(res, 404, { error: "not found" });
