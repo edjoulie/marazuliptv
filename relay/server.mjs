@@ -134,6 +134,14 @@ async function probe(url) {
       forced: !!s.disposition?.forced,
     }));
   const duration = Number(info.format?.duration);
+  // Interlaced source (TV channels in 1080i): browsers often fail on copied interlaced H.264,
+  // so sessions on this URL are deinterlaced and re-encoded, whatever the client asks.
+  const interlaced = !!v && !!v.field_order && !["progressive", "unknown"].includes(v.field_order);
+  interlacedByUrl.set(url, interlaced);
+  console.log(
+    `[diag] probe ${(url.split("?")[0].split("/").pop().match(/\.(\w{1,5})$/) || [, "?"])[1]} -> video=${v ? `${v.codec_name} ${v.profile || ""} ${v.width}x${v.height} ${v.field_order || "?"} ${v.pix_fmt || ""} level=${v.level}` : "aucune"} audio=${audio.map((a) => a.codec).join(",")}`,
+  );
+  if (interlaced) console.log(`[diag] source entrelacée (${v.field_order}, ${v.codec_name} ${v.width}x${v.height}) : désentrelacement`);
   return {
     duration: Number.isFinite(duration) && duration > 0 ? duration : null,
     video: v ? { codec: v.codec_name, width: v.width, height: v.height, fieldOrder: v.field_order || null, pixFmt: v.pix_fmt || null } : null,
@@ -145,6 +153,7 @@ async function probe(url) {
 /* ----------------------------------------------------------------- sessions */
 
 const sessions = new Map(); // id -> session
+const interlacedByUrl = new Map(); // url -> true when the probed video is interlaced
 const byUser = new Map(); // userId -> session id (one stream per user: IPTV accounts often allow a single connection)
 
 function parseVtt(session) {
@@ -225,7 +234,8 @@ async function seekProbe(url, start, audio) {
 
 function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec = "h264", transcode = false }, offset = start, absolute = false) {
   const id = crypto.randomBytes(16).toString("hex");
-  const copy = COPY_VIDEO.has(videoCodec) && !transcode;
+  const deint = interlacedByUrl.get(url) === true;
+  const copy = COPY_VIDEO.has(videoCodec) && !transcode && !deint;
   const args = ["-hide_banner", "-loglevel", "error", "-user_agent", UA];
   if (/^https?:/.test(url)) args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5");
   if (absolute) {
@@ -280,7 +290,10 @@ function spawnFfmpeg(session) {
     session.vttBuf += d.toString("utf8");
     parseVtt(session);
   });
-  proc.on("close", () => {
+  proc.on("close", (code, sig) => {
+    // Never log URLs: they contain the IPTV credentials.
+    const tail = session.stderr.replace(/https?:\/\/\S+/g, "<flux>").trim().split("\n").slice(-3).join(" | ");
+    console.log(`[diag] ffmpeg ${session.id.slice(0, 6)} fin code=${code} sig=${sig} duree=${((Date.now() - session.created) / 1000).toFixed(1)}s ${tail}`);
     if (session.proc !== proc) return;
     session.ended = true;
     session.vttBuf += "\n\n";
@@ -293,6 +306,12 @@ function spawnFfmpeg(session) {
 
 const server = http.createServer(async (req, res) => {
   cors(req, res);
+  if (req.url !== "/health" && req.method !== "OPTIONS" && !req.url.includes("/subs")) {
+    const t0 = Date.now();
+    res.on("close", () =>
+      console.log(`[diag] ${req.method} ${req.url.replace(/\/s\/([a-f0-9]{6})[a-f0-9]+/, "/s/$1")} -> ${res.statusCode} ${Date.now() - t0}ms ua=${(req.headers["user-agent"] || "").slice(0, 70)}`),
+    );
+  }
   if (req.method === "OPTIONS") return res.writeHead(204).end();
   const url = new URL(req.url, "http://relay");
 
@@ -353,6 +372,7 @@ const server = http.createServer(async (req, res) => {
       try {
         return json(res, 200, await probe(body.url));
       } catch (e) {
+        console.log(`[diag] probe KO: ${e.message}`);
         return json(res, 502, { error: `analyse impossible : ${e.message}` });
       }
     }
