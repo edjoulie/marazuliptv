@@ -205,31 +205,33 @@ function killAndWait(proc) {
 }
 
 /**
- * Where a copied-video stream really starts when seeking to `start`.
- * ffmpeg does not always land on the keyframe just before `start` (it can pick the one before),
- * so we ask ffmpeg itself, with the exact same seek options as the real stream, and read the
- * first timestamps it outputs. Returns the time (s) that maps to 0 in the produced MP4.
+ * Where a copied-video stream really starts after a seek: ffmpeg does not always land on the
+ * keyframe just before `start`, so the session itself writes its first timestamps (framecrc, fd 4).
+ * Returns the time (s) that maps to 0 in the produced MP4, or null.
  */
-async function seekProbe(url, start, audio) {
-  try {
-    const out = await run(
-      "ffmpeg",
-      ["-hide_banner", "-loglevel", "error", "-user_agent", UA, "-ss", String(start), "-noaccurate_seek", "-copyts", "-i", url,
-        "-map", "0:v:0", "-map", `0:a:${Number(audio)}?`, "-c", "copy", "-frames:v", "1", "-f", "framecrc", "-"],
-      20_000,
-    );
-    const tb = new Map();
-    let min = Infinity;
-    for (const line of out.split("\n")) {
-      const t = line.match(/^#tb (\d+): (\d+)\/(\d+)/);
-      if (t) tb.set(t[1], Number(t[2]) / Number(t[3]));
-      const f = line.match(/^(\d+),\s*(-?\d+),\s*(-?\d+)/);
-      if (f && tb.has(f[1])) min = Math.min(min, Number(f[2]) * tb.get(f[1]));
-    }
-    return Number.isFinite(min) ? min : null;
-  } catch {
-    return null;
+function firstTimestamp(out) {
+  const tb = new Map();
+  let min = Infinity;
+  for (const line of out.split("\n")) {
+    const t = line.match(/^#tb (\d+): (\d+)\/(\d+)/);
+    if (t) tb.set(t[1], Number(t[2]) / Number(t[3]));
+    const f = line.match(/^(\d+),\s*(-?\d+),\s*(-?\d+)/);
+    if (f && tb.has(f[1])) min = Math.min(min, Number(f[2]) * tb.get(f[1]));
   }
+  return Number.isFinite(min) ? min : null;
+}
+
+/** Waits (max `ms`) for the first timestamps of a session's stream. */
+function waitFirstTs(session, ms = 20_000) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => done(null), ms);
+    const done = (z) => {
+      clearTimeout(timer);
+      session.onFirstTs = null;
+      resolve(z);
+    };
+    session.onFirstTs = done;
+  });
 }
 
 function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec = "h264", transcode = false }, offset = start, absolute = false) {
@@ -269,6 +271,11 @@ function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec 
   if (sub !== null && sub !== undefined) {
     args.push("-map", `0:s:${Number(sub)}`, "-c:s", "webvtt", "-f", "webvtt", "pipe:3");
   }
+  // Output 3 (copied video after a seek): first timestamps of the stream, on fd 4.
+  // Same process, same IPTV connection: tells where the MP4 really starts (no second connection).
+  if (absolute) {
+    args.push("-map", "0:v:0", "-map", `0:a:${Number(audio)}?`, "-c", "copy", "-frames:v", "1", "-f", "framecrc", "pipe:4");
+  }
 
   const session = { id, userId: auth.userId, args, offset, cueShift: absolute ? 0 : offset, proc: null, cues: [], vttBuf: "", stderr: "", ended: false, reader: null, created: Date.now() };
   spawnFfmpeg(session);
@@ -283,7 +290,36 @@ function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec 
 
 /** (Re)starts ffmpeg for a session. Used again when the browser reopens the video URL. */
 function spawnFfmpeg(session) {
-  const proc = spawn("ffmpeg", session.args, { stdio: ["ignore", "pipe", "pipe", "pipe"] });
+  const proc = spawn("ffmpeg", session.args, { stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"] });
+  // stdout is kept in memory until the browser connects (max 32 MB), so ffmpeg never blocks
+  // on a full pipe before it has written its first timestamps (fd 4).
+  session.buf = [];
+  session.bufLen = 0;
+  session.streaming = false;
+  proc.stdout.on("data", (d) => {
+    if (session.proc !== proc) return;
+    const r = session.reader;
+    if (r && session.streaming) {
+      if (!r.write(d)) {
+        proc.stdout.pause();
+        r.once("drain", () => proc.stdout.resume());
+      }
+      return;
+    }
+    session.buf.push(d);
+    session.bufLen += d.length;
+    if (session.bufLen > 32 * 1024 * 1024) proc.stdout.pause();
+    session.onBuf?.();
+  });
+  proc.on("close", () => {
+    if (session.proc !== proc) return;
+    session.onBuf?.();
+    if (session.streaming) session.reader?.end();
+  });
+  let crc = "";
+  proc.stdio[4]?.on("data", (d) => (crc += d.toString("utf8")));
+  proc.stdio[4]?.on("end", () => session.onFirstTs?.(firstTimestamp(crc)));
+  proc.on("close", () => session.onFirstTs?.(firstTimestamp(crc)));
   session.proc = proc;
   session.cues = [];
   session.vttBuf = "";
@@ -334,7 +370,8 @@ const server = http.createServer(async (req, res) => {
       // Some browsers (Chrome on Android in particular) open the video URL a second time:
       // restart ffmpeg for the new connection instead of refusing it.
       let proc = s.proc;
-      if (s.reader) {
+      const delivered = s.streaming && (proc.exitCode !== null || proc.signalCode !== null);
+      if (s.reader || delivered) {
         const old = s.reader;
         s.reader = null;
         try {
@@ -349,22 +386,31 @@ const server = http.createServer(async (req, res) => {
       s.reader = res;
       // N'envoie le 200 qu'une fois les premiers octets reçus : si ffmpeg échoue tout de suite
       // (ex. 429 Too Many Requests du fournisseur), le navigateur reçoit une vraie erreur.
-      const first = await new Promise((resolve) => {
-        const onData = (chunk) => { proc.stdout.pause(); cleanup(); resolve(chunk); };
-        const onClose = () => { cleanup(); resolve(null); };
-        const cleanup = () => { proc.stdout.off("data", onData); proc.off("close", onClose); };
-        proc.stdout.once("data", onData);
-        proc.once("close", onClose);
+      const ok = await new Promise((resolve) => {
+        const check = () => {
+          if (s.proc !== proc) return resolve(false);
+          if (s.bufLen > 0) return resolve(true);
+          if (proc.exitCode !== null || proc.signalCode !== null) return resolve(false);
+          s.onBuf = () => {
+            s.onBuf = null;
+            check();
+          };
+        };
+        check();
       });
-      if (!first) {
-        if (s.reader === res) s.reader = null;
+      if (s.reader !== res) return res.end(); // replaced by a newer connection meanwhile
+      if (!ok) {
+        s.reader = null;
         const busy = /429|Too Many Requests/i.test(s.stderr || "");
         return json(res, busy ? 429 : 502, { error: busy ? "fournisseur IPTV : trop de connexions, réessaie dans une minute" : "flux IPTV indisponible" });
       }
       res.writeHead(200, { "Content-Type": "video/mp4", "Cache-Control": "no-store" });
-      res.write(first);
-      proc.stdout.pipe(res);
-      proc.on("close", () => res.end());
+      for (const chunk of s.buf) res.write(chunk);
+      s.buf = [];
+      s.bufLen = 0;
+      s.streaming = true;
+      proc.stdout.resume();
+      if (proc.exitCode !== null || proc.signalCode !== null) res.end();
       res.on("close", () => {
         if (s.reader !== res) return; // replaced by a newer connection
         s.reader = null;
@@ -402,17 +448,16 @@ const server = http.createServer(async (req, res) => {
       // One IPTV connection at a time: close the previous stream before probing/opening the next one.
       const previous = byUser.get(auth.userId);
       if (previous) await stopSession(previous);
-      let offset = start;
-      let absolute = false;
-      if (copy && start > 0) {
-        const z = await seekProbe(body.url, start, body.audio ?? 0);
-        if (z !== null && z <= start + 1) {
-          offset = Math.max(0, z);
-          absolute = true;
-        }
+      const absolute = copy && start > 0;
+      const s = startSession(auth, { ...body, start }, start, absolute);
+      if (absolute) {
+        const z = await waitFirstTs(s);
+        // z = where this very stream starts (ffmpeg can land on the keyframe before OR after `start`).
+        // Fallback if ffmpeg said nothing: `start` (the keyframe is usually close).
+        s.offset = z !== null ? Math.max(0, z) : start;
+        console.log(`[diag] session ${s.id.slice(0, 6)} seek ${start}s -> ${z === null ? "?" : z.toFixed(2)}s`);
       }
-      const s = startSession(auth, { ...body, start }, offset, absolute);
-      return json(res, 200, { id: s.id, offset });
+      return json(res, 200, { id: s.id, offset: s.offset });
     }
     if (url.pathname === "/stop") {
       const id = byUser.get(auth.userId);
