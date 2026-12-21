@@ -274,7 +274,7 @@ function startSession(auth, { url, audio = 0, sub = null, start = 0, videoCodec 
   // Output 3 (copied video after a seek): first timestamps of the stream, on fd 4.
   // Same process, same IPTV connection: tells where the MP4 really starts (no second connection).
   if (absolute) {
-    args.push("-map", "0:v:0", "-map", `0:a:${Number(audio)}?`, "-c", "copy", "-frames:v", "1", "-f", "framecrc", "pipe:4");
+    args.push("-map", "0:v:0", "-map", `0:a:${Number(audio)}?`, "-c", "copy", "-frames:v", "1", "-flush_packets", "1", "-f", "framecrc", "pipe:4");
   }
 
   const session = { id, userId: auth.userId, args, offset, cueShift: absolute ? 0 : offset, proc: null, cues: [], vttBuf: "", stderr: "", ended: false, reader: null, created: Date.now() };
@@ -316,8 +316,18 @@ function spawnFfmpeg(session) {
     session.onBuf?.();
     if (session.streaming) session.reader?.end();
   });
+  // fd 4 stays open as long as the film plays (audio keeps flowing): answer as soon as the
+  // first video packet is there, then just drain it.
   let crc = "";
-  proc.stdio[4]?.on("data", (d) => (crc += d.toString("utf8")));
+  let found = false;
+  proc.stdio[4]?.on("data", (d) => {
+    if (found) return;
+    crc += d.toString("utf8");
+    if (/^0,\s*-?\d+/m.test(crc)) {
+      found = true;
+      session.onFirstTs?.(firstTimestamp(crc));
+    }
+  });
   proc.stdio[4]?.on("end", () => session.onFirstTs?.(firstTimestamp(crc)));
   proc.on("close", () => session.onFirstTs?.(firstTimestamp(crc)));
   session.proc = proc;
