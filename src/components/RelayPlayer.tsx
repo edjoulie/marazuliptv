@@ -31,6 +31,8 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(true);
   const [panel, setPanel] = useState(false);
+  const [draftAudio, setDraftAudio] = useState(0);
+  const [draftSub, setDraftSub] = useState<number | null>(null);
   const [controls, setControls] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [cueText, setCueText] = useState("");
@@ -189,24 +191,37 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
     void startAt(target, audio, sub, probe);
   };
 
-  const chooseAudio = (i: number) => {
-    if (!probe || i === audio) return;
-    setAudio(i);
-    const lang = normLang(probe.audio[i]?.lang);
-    if (lang) {
-      prefs.current = { ...prefs.current, audio_lang: lang };
-      void setPrefs({ audio_lang: lang });
-    }
-    void startAt(now, i, sub, probe);
+  /** Ouvre le panneau avec une copie des pistes en cours : rien ne change tant qu'on ne valide pas. */
+  const openPanel = () => {
+    setDraftAudio(audio);
+    setDraftSub(sub);
+    setPanel(true);
   };
+  const cancelPanel = () => setPanel(false);
 
-  const chooseSub = (i: number | null) => {
-    if (!probe || i === sub) return;
-    setSub(i);
-    const lang = i === null ? "off" : normLang(probe.subs[i]?.lang) ?? prefs.current.subtitle_lang;
-    prefs.current = { ...prefs.current, subtitle_lang: lang };
-    void setPrefs({ subtitle_lang: lang });
-    void startAt(now, audio, i, probe);
+  /** Applique audio + sous-titres en une seule relance du flux, puis ferme le panneau. */
+  const confirmPanel = () => {
+    setPanel(false);
+    if (!probe) return;
+    const a = draftAudio;
+    const s = draftSub;
+    if (a === audio && s === sub) return;
+    if (a !== audio) {
+      setAudio(a);
+      const lang = normLang(probe.audio[a]?.lang);
+      if (lang) {
+        prefs.current = { ...prefs.current, audio_lang: lang };
+        void setPrefs({ audio_lang: lang });
+      }
+    }
+    if (s !== sub) {
+      setSub(s);
+      const lang = s === null ? "off" : normLang(probe.subs[s]?.lang) ?? prefs.current.subtitle_lang;
+      prefs.current = { ...prefs.current, subtitle_lang: lang };
+      void setPrefs({ subtitle_lang: lang });
+    }
+    diag("relay.tracks", { audio: a, sub: s });
+    void startAt(now, a, s, probe);
   };
 
   const fullscreen = () => {
@@ -219,8 +234,13 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (panel) setPanel(false);
+        if (panel) cancelPanel();
         else if (!document.fullscreenElement) onClose();
+      } else if (panel && e.key === "Enter") {
+        e.preventDefault();
+        confirmPanel();
+      } else if (panel) {
+        return;
       } else if (e.key === " ") {
         e.preventDefault();
         togglePlay();
@@ -310,7 +330,7 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
           </span>
           <span className="spacer" />
           {(audioList.length > 1 || subList.length > 0) && (
-            <button className="relay-tracks-btn" onClick={() => setPanel(true)}>Audio & sous-titres</button>
+            <button className="relay-tracks-btn" onClick={openPanel}>Audio & sous-titres</button>
           )}
           <button onClick={fullscreen} aria-label="Plein écran">⛶</button>
         </div>
@@ -326,12 +346,12 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
       )}
 
       {panel && (
-        <div className="tracks-panel" onClick={() => setPanel(false)}>
+        <div className="tracks-panel" onClick={cancelPanel}>
           <div className="tracks-card" onClick={(e) => e.stopPropagation()}>
             <div>
               <h4>Audio</h4>
               {audioList.map((t) => (
-                <button key={t.index} className={t.index === audio ? "on" : ""} onClick={() => chooseAudio(t.index)}>
+                <button key={t.index} className={t.index === draftAudio ? "on" : ""} onClick={() => setDraftAudio(t.index)}>
                   <span>{t.label}</span>
                   {t.detail && <small>{t.detail}</small>}
                 </button>
@@ -339,17 +359,21 @@ export default function RelayPlayer({ request, onClose }: { request: PlayRequest
             </div>
             <div>
               <h4>Sous-titres</h4>
-              <button className={sub === null ? "on" : ""} onClick={() => chooseSub(null)}>
+              <button className={draftSub === null ? "on" : ""} onClick={() => setDraftSub(null)}>
                 <span>Désactivés</span>
               </button>
               {subList.map((t) => (
-                <button key={t.index} className={t.index === sub ? "on" : ""} disabled={!t.text} onClick={() => chooseSub(t.index)}>
+                <button key={t.index} className={t.index === draftSub ? "on" : ""} disabled={!t.text} onClick={() => setDraftSub(t.index)}>
                   <span>{t.label}</span>
                   {t.detail && <small>{t.detail}</small>}
                 </button>
               ))}
             </div>
             <p className="hint">Ton choix est mémorisé et appliqué automatiquement aux prochaines vidéos.</p>
+            <div className="tracks-actions">
+              <button className="ghost" onClick={cancelPanel}>Annuler</button>
+              <button className="primary" onClick={confirmPanel}>Valider</button>
+            </div>
           </div>
         </div>
       )}
