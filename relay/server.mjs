@@ -4,6 +4,7 @@
 // - Extracts the selected text subtitle track as WebVTT cues
 // - On an https:// page, also passes the IPTV catalogue (/fetch) and http:// posters (/img), which browsers would block
 // - Only for signed-in marazuliptv users, and only towards the hosts of their own playlists
+import { isPrivateAddress } from "./private.mjs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -97,11 +98,7 @@ function allowedUrl(auth, url) {
 /* ------------------------------------------------- catalogue et affiches */
 
 // Jamais vers le réseau de la maison (box, Proxmox…) : seulement des adresses publiques.
-const PRIVATE = new net.BlockList();
-for (const [a, n] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4]])
-  PRIVATE.addSubnet(a, n, "ipv4");
-for (const [a, n] of [["::", 96], ["::ffff:0:0", 96], ["64:ff9b::", 96], ["2002::", 16], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]]) PRIVATE.addSubnet(a, n, "ipv6");
-const isPrivate = (ip) => !ALLOW_PRIVATE && PRIVATE.check(ip, net.isIPv6(ip) ? "ipv6" : "ipv4");
+const isPrivate = (ip) => !ALLOW_PRIVATE && isPrivateAddress(ip);
 
 /** Résolution DNS vérifiée au moment même de la connexion. */
 function publicLookup(host, opts, cb) {
