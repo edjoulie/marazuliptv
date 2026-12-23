@@ -1,3 +1,4 @@
+import { withRetry } from "./retry";
 import { supabase } from "./supabase";
 
 /** Page en https:// : le navigateur bloque tout ce qui est en http://. Catalogue et affiches passent alors par le relais. */
@@ -70,7 +71,7 @@ export async function relaySubs(id: string, since: number): Promise<{ cues: Cue[
 
 /** Requête vers le serveur IPTV : directe si possible, sinon par le relais. */
 export const iptvFetch = (url: string): Promise<Response> =>
-  SECURE && url.startsWith("http:") ? post("/fetch", { url }) : fetch(url, { referrerPolicy: "no-referrer" });
+  SECURE && url.startsWith("http:") ? withRetry(() => post("/fetch", { url })) : fetch(url, { referrerPolicy: "no-referrer" });
 
 export const needsRelay = (url: string) => SECURE && url.startsWith("http:");
 
