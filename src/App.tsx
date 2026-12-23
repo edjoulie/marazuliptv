@@ -63,7 +63,13 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <h1 className="logo" onClick={() => setView("browse")}>
+        <h1
+          className="logo"
+          onClick={() => {
+            setView("browse");
+            if (location.hash) location.hash = "";
+          }}
+        >
           marazul<span>iptv</span>
         </h1>
         {playlists.length > 1 && view === "browse" && (

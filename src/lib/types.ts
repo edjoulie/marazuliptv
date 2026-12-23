@@ -25,6 +25,7 @@ export interface Item {
   rating?: string;
   year?: string;
   url?: string; // direct URL when known (live, movie, m3u)
+  tmdbId?: number; // when the provider gives it
 }
 
 export interface Category {

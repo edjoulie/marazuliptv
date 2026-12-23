@@ -275,3 +275,50 @@ html, body { max-width: 100%; overflow-x: hidden; }
 .compat-badge { font-size: 0.75rem; color: #ffd27a; border: 1px solid #ffd27a88; border-radius: 4px; padding: 0.15rem 0.45rem; white-space: nowrap; }
 
 .unmute-btn { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 6; font-size: 1.2rem; font-weight: 700; padding: 0.9rem 1.6rem; border-radius: 999px; border: 0; background: #fff; color: #000; box-shadow: 0 4px 24px #000a; }
+
+/* page catégorie : grille complète, ouverte depuis le titre d'une rangée */
+.row-title { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-align: left; }
+.row-more { margin-left: 0.8rem; color: var(--muted); font-size: 0.85rem; font-weight: 600; white-space: nowrap; }
+.row-title:hover .row-more, .row-title:focus-visible .row-more { color: #fff; }
+.cat-page { padding: 0.5rem 4% 0; }
+.cat-page header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.2rem; }
+.cat-page header .ghost { flex: 0 0 auto; }
+.cat-page h2 { margin: 0; font-size: 1.5rem; }
+.cat-page h2 small { color: var(--muted); font-weight: 400; font-size: 0.9rem; margin-left: 0.4rem; }
+.cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 0.8rem; }
+.cat-grid.live { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+.cat-grid .card { width: 100%; }
+@media (max-width: 700px) {
+  .cat-page h2 { font-size: 1.15rem; }
+  .cat-grid { grid-template-columns: repeat(3, 1fr); gap: 0.5rem; }
+  .cat-grid.live { grid-template-columns: repeat(2, 1fr); }
+}
+
+/* acteurs, fiche acteur, recommandations */
+.modal-body h3 { margin: 0.4rem 0 0.6rem; font-size: 1.1rem; }
+.modal-body h3 small { color: var(--muted); font-weight: 400; }
+.modal-body > * { min-width: 0; }
+.modal-back { position: absolute; top: 1.1rem; left: 1rem; z-index: 2; background: #181818; }
+.strip { display: flex; gap: 0.7rem; overflow-x: auto; padding: 0.4rem 0.2rem 0.8rem; scrollbar-width: thin; scrollbar-color: #555 transparent; }
+.strip .card { width: 125px; }
+.actor { flex: 0 0 92px; width: 92px; background: none; border: 0; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 0.15rem; text-align: center; line-height: 1.25; }
+.actor strong { font-size: 0.8rem; }
+.actor small { font-size: 0.72rem; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.face { width: 80px; height: 80px; border-radius: 50%; overflow: hidden; background: #333; color: var(--muted); display: grid; place-items: center; font-size: 1.4rem; font-weight: 700; flex: 0 0 auto; margin-bottom: 0.3rem; }
+.face img { width: 100%; height: 100%; object-fit: cover; object-position: center 20%; display: block; }
+.actor:hover .face, .actor:focus-visible .face { box-shadow: 0 0 0 3px #fff; }
+.actor:focus-visible { outline: none; }
+.person { padding-top: 1.1rem; }
+.person-head { display: flex; gap: 1.2rem; align-items: center; }
+.person-head h2 { margin: 0; }
+.person-head .face { width: 110px; height: 110px; margin: 0; }
+.bio { margin: 0; color: #ccc; font-size: 0.92rem; max-height: 9em; overflow-y: auto; }
+.person .cat-grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+.person summary { cursor: pointer; color: var(--muted); }
+.missing { columns: 2 240px; padding-left: 1.1rem; font-size: 0.88rem; color: #ccc; }
+.missing small { color: var(--muted); }
+.tmdb { margin: 0; font-size: 0.72rem; }
+@media (max-width: 700px) {
+  .strip .card { width: 105px; }
+  .person .cat-grid { grid-template-columns: repeat(3, 1fr); }
+}

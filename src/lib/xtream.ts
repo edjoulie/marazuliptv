@@ -38,6 +38,7 @@ async function api<T>(p: Playlist, action?: string, extra: Record<string, string
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Raw = Record<string, any>;
 const arr = (v: unknown): Raw[] => (Array.isArray(v) ? v : []);
+const tmdbId = (r: Raw) => Number(r.tmdb_id || r.tmdb) || undefined;
 const str = (v: unknown) => (v === null || v === undefined ? undefined : String(v));
 
 export async function checkAccount(p: Playlist): Promise<{ status?: string; exp?: string }> {
@@ -81,6 +82,7 @@ export async function loadXtreamCatalog(p: Playlist): Promise<Catalog> {
       categoryId: `movie:${s.category_id}`,
       rating: str(s.rating) || undefined,
       year: str(s.year) || undefined,
+      tmdbId: tmdbId(s),
       url: `${server}/movie/${u}/${pw}/${s.stream_id}.${s.container_extension || "mp4"}`,
     })),
     ...arr(ss).map((s) => ({
@@ -93,6 +95,7 @@ export async function loadXtreamCatalog(p: Playlist): Promise<Catalog> {
       plot: str(s.plot) || undefined,
       rating: str(s.rating) || undefined,
       year: str(s.releaseDate)?.slice(0, 4) || str(s.year) || undefined,
+      tmdbId: tmdbId(s),
     })),
   ];
   return { categories, items };
@@ -109,6 +112,7 @@ export interface RichInfo {
   released?: string;
   rating?: string;
   trailer?: string; // identifiant YouTube
+  tmdbId?: number;
 }
 
 /** Extrait un identifiant YouTube d'un champ « youtube_trailer » (id seul ou URL). */
@@ -133,6 +137,7 @@ function richInfo(i: Raw): RichInfo {
     released: str(i.releasedate ?? i.releaseDate ?? i.release_date),
     rating: Number.isFinite(rating) && rating > 0 ? rating.toFixed(1).replace(".", ",") : undefined,
     trailer: youtubeId(i.youtube_trailer ?? i.trailer),
+    tmdbId: tmdbId(i),
   };
 }
 

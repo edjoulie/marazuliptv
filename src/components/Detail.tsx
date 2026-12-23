@@ -1,13 +1,23 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type { Item, Playlist } from "../lib/types";
+import type { Catalog, Item, Playlist } from "../lib/types";
 import { loadMovieInfo, loadSeriesEpisodes, type RichInfo } from "../lib/xtream";
 import { findHistory, isFinished, subscribe } from "../lib/library";
+import { itemLang, parseTitle } from "../lib/titles";
+import { tmdbTitle, type TmdbDetails } from "../lib/tmdb";
+import { CastStrip, matchTitles, TmdbCredit } from "./People";
+import Card from "./Card";
 import type { PlayRequest } from "./Player";
 
 interface Props {
   playlist: Playlist;
   item: Item;
+  catalog: Catalog;
+  hidden: string[];
   onClose: () => void;
+  /** Présent si on vient d'une autre fiche (acteur, recommandation). */
+  onBack?: () => void;
+  onPerson: (id: number) => void;
+  onItem: (it: Item) => void;
   onPlay: (req: PlayRequest) => void;
   lists: { count: number; open: () => void };
 }
@@ -17,18 +27,20 @@ subscribe(() => {
   v++;
 });
 
-export default function Detail({ playlist, item, onClose, onPlay, lists }: Props) {
+export default function Detail({ playlist, item, catalog, hidden, onClose, onBack, onPerson, onItem, onPlay, lists }: Props) {
   const [info, setInfo] = useState<RichInfo>({});
   const [episodes, setEpisodes] = useState<PlayRequest[] | null>(null);
   const [epMeta, setEpMeta] = useState<Map<string, { season: number; num: number; plot?: string; duration?: string; title: string }>>(new Map());
   const [season, setSeason] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [trailer, setTrailer] = useState(false);
+  const [infoReady, setInfoReady] = useState(playlist.kind !== "xtream");
+  const [tmdb, setTmdb] = useState<TmdbDetails | null>(null);
   useSyncExternalStore(subscribe, () => v, () => v);
 
   useEffect(() => {
     if (playlist.kind !== "xtream") return;
-    if (item.section === "movie") loadMovieInfo(playlist, item.id).then(setInfo).catch(() => {});
+    if (item.section === "movie") loadMovieInfo(playlist, item.id).then(setInfo).catch(() => {}).finally(() => setInfoReady(true));
     if (item.section === "series")
       loadSeriesEpisodes(playlist, item.id)
         .then((r) => {
@@ -49,8 +61,29 @@ export default function Detail({ playlist, item, onClose, onPlay, lists }: Props
           setSeason((last && r.episodes.find((e) => `ep:${e.id}` === last.key)?.season) ?? r.episodes[0]?.season ?? null);
           setInfo({ ...r.info, plot: r.plot ?? r.info.plot, image: r.backdrop ?? r.info.image });
         })
-        .catch((e) => setError((e as Error).message));
+        .catch((e) => setError((e as Error).message))
+        .finally(() => setInfoReady(true));
   }, [playlist, item]);
+
+  // Acteurs et recommandations ; sans réponse, la fiche garde simplement les noms du fournisseur.
+  useEffect(() => {
+    if (!infoReady) return;
+    let live = true;
+    const p = parseTitle(item.name);
+    const year = p.year ?? (Number(item.year ?? info.released?.match(/(?:19|20)\d{2}/)?.[0]) || undefined);
+    tmdbTitle({ type: item.section === "series" ? "tv" : "movie", id: info.tmdbId ?? item.tmdbId, title: p.title, year }).then(
+      (d) => live && setTmdb(d),
+      (e) => console.warn("[tmdb]", e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [infoReady, info, item]);
+
+  const related = useMemo(
+    () => (tmdb ? matchTitles(catalog, tmdb.related, new Set(hidden), itemLang(catalog, item)).found.filter((i) => i.key !== item.key).slice(0, 20) : []),
+    [tmdb, catalog, hidden, item],
+  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && (trailer ? setTrailer(false) : onClose());
@@ -87,6 +120,7 @@ export default function Detail({ playlist, item, onClose, onPlay, lists }: Props
     <div className="modal" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <button className="close" onClick={onClose} aria-label="Fermer">✕</button>
+        {onBack && <button className="ghost small modal-back" onClick={onBack}>‹ Retour</button>}
         <div className="modal-hero" style={bg ? { backgroundImage: `url("${bg}")` } : undefined}>
           <div className="hero-shade">
             <h2>{item.name}</h2>
@@ -115,7 +149,7 @@ export default function Detail({ playlist, item, onClose, onPlay, lists }: Props
         </div>
         <div className="modal-body">
           {(info.plot || item.plot) && <p>{info.plot || item.plot}</p>}
-          {(info.cast || info.director || info.country) && (
+          {((info.cast && !tmdb?.cast.length) || info.director || info.country) && (
             <dl className="credits">
               {info.director && (
                 <>
@@ -123,7 +157,7 @@ export default function Detail({ playlist, item, onClose, onPlay, lists }: Props
                   <dd>{info.director}</dd>
                 </>
               )}
-              {info.cast && (
+              {info.cast && !tmdb?.cast.length && (
                 <>
                   <dt>Avec</dt>
                   <dd>{info.cast}</dd>
@@ -175,6 +209,18 @@ export default function Detail({ playlist, item, onClose, onPlay, lists }: Props
               </ol>
             </>
           )}
+          {!!tmdb?.cast.length && <CastStrip cast={tmdb.cast} onPerson={onPerson} />}
+          {related.length > 0 && (
+            <section>
+              <h3>Vous aimerez aussi</h3>
+              <div className="strip">
+                {related.map((it) => (
+                  <Card key={it.key} item={it} onOpen={onItem} />
+                ))}
+              </div>
+            </section>
+          )}
+          {tmdb && <TmdbCredit />}
         </div>
       </div>
 

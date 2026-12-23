@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Catalog, Item, Playlist, Section } from "../lib/types";
 import { loadCatalog } from "../lib/store";
 import { CorsError, loadSeriesEpisodes, loadShortEpg } from "../lib/xtream";
@@ -19,9 +19,12 @@ import {
   subscribe,
   type HistoryEntry,
 } from "../lib/library";
+import { itemLang, norm } from "../lib/titles";
 import { RELAY_URL } from "../lib/relay";
 import Row from "../components/Row";
+import CategoryGrid from "../components/CategoryGrid";
 import Detail from "../components/Detail";
+import Person from "../components/People";
 import Categories from "../components/Categories";
 import { ListManager, ListPicker } from "../components/Lists";
 import Player, { type PlayRequest } from "../components/Player";
@@ -32,17 +35,18 @@ const TABS: { id: Section; label: string }[] = [
   { id: "live", label: "TV en direct" },
 ];
 
+/** Fiche ouverte : un titre ou un acteur. On les empile pour pouvoir revenir en arrière. */
+type Sheet = { item: Item } | { person: number; lang?: string };
+
 const PAGE = 10;
 const SECTION_LABEL: Record<Section, string> = { movie: "Films", series: "Séries", live: "TV en direct" };
 
-/** Minuscules, sans accents ni ponctuation : « Élysée » trouve « elysee ». */
-const norm = (s: string) =>
-  s
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
+/** La catégorie ouverte est dans l'adresse : le bouton « précédent » et le rechargement fonctionnent. */
+const catHash = (playlistId: string, catId: string) => `#/cat/${playlistId}/${encodeURIComponent(catId)}`;
+const onHash = (fn: () => void) => {
+  window.addEventListener("hashchange", fn);
+  return () => window.removeEventListener("hashchange", fn);
+};
 
 const fmtMin = (s: number) => {
   const h = Math.floor(s / 3600);
@@ -71,7 +75,10 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
   const [tab, setTab] = useState<Section>("movie");
   const [query, setQuery] = useState("");
   const [rowsShown, setRowsShown] = useState(PAGE);
-  const [selected, setSelected] = useState<Item | null>(null);
+  const [sheets, setSheets] = useState<Sheet[]>([]);
+  const setSelected = (it: Item | null) => setSheets(it ? [{ item: it }] : []);
+  const pushSheet = (s: Sheet) => setSheets((l) => [...l, s]);
+  const popSheet = () => setSheets((l) => l.slice(0, -1));
   const [play, setPlay] = useState<PlayRequest | null>(null);
   const [ask, setAsk] = useState<{ req: PlayRequest; entry: HistoryEntry } | null>(null);
   const [managing, setManaging] = useState(false);
@@ -106,6 +113,36 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
   }, [checkRelay]);
 
   useEffect(() => setRowsShown(PAGE), [tab, query]);
+
+  /* Page catégorie. L'accueil reste monté mais caché, pour retrouver sa position au retour. */
+  const hash = useSyncExternalStore(onHash, () => window.location.hash);
+  const category = useMemo(() => catalog?.categories.find((c) => catHash(playlist.id, c.id) === hash) ?? null, [catalog, hash, playlist.id]);
+  const categoryItems = useMemo(() => (category ? catalog!.items.filter((i) => i.categoryId === category.id) : []), [catalog, category]);
+  const homeScroll = useRef(0);
+  const cameFromHome = useRef(false);
+
+  useLayoutEffect(() => {
+    if (category) setTab(category.section);
+    else cameFromHome.current = false;
+    setSelected(null);
+    window.scrollTo(0, category ? 0 : homeScroll.current);
+  }, [category]);
+
+  const openCategory = (id: string) => {
+    homeScroll.current = window.scrollY;
+    cameFromHome.current = true;
+    window.location.hash = catHash(playlist.id, id);
+  };
+  const leaveCategory = () => {
+    if (cameFromHome.current) window.history.back();
+    else window.location.hash = "";
+  };
+  /** Onglet ou recherche : on quitte la catégorie, en haut de l'accueil. */
+  const goHome = () => {
+    if (!category) return;
+    homeScroll.current = 0;
+    window.location.hash = "";
+  };
 
   const launch = (req: PlayRequest) => {
     recordPlay(playlist.id, {
@@ -225,6 +262,10 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
 
   if (!catalog) return <div className="center-msg">Chargement du catalogue…</div>;
 
+  const sheet = sheets.at(-1);
+  /** Depuis une fiche : on empile, sauf en M3U où un titre se lance directement. */
+  const openRelated = (it: Item) => (playlist.kind === "m3u" ? open(it) : pushSheet({ item: it }));
+
   const histItems: Item[] = history.map((h) => ({
     key: h.key,
     section: h.section,
@@ -246,7 +287,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
 
       <nav className="tabs">
         {TABS.map((t) => (
-          <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => setTab(t.id)}>
+          <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => { goHome(); setTab(t.id); }}>
             {t.label}
           </button>
         ))}
@@ -256,82 +297,106 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
         <button className="ghost small" onClick={() => setManagingLists(true)} title="Créer, renommer, supprimer des listes">
           Listes
         </button>
-        <input className="search" type="search" placeholder="Rechercher films, séries, chaînes…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input className="search" type="search" placeholder="Rechercher films, séries, chaînes…" value={query} onChange={(e) => { goHome(); setQuery(e.target.value); }} />
       </nav>
 
-      {hero && (
-        <section className="hero" style={{ backgroundImage: `url("${hero.image}")` }}>
-          <div className="hero-shade">
-            <h2>{hero.name}</h2>
-            {hero.plot && <p>{hero.plot.slice(0, 220)}</p>}
-            <div className="row-actions">
-              <button className="primary" onClick={() => open(hero)}>▶ Lecture</button>
-              {hero.section !== "live" && (
-                <button className="ghost" onClick={() => setSelected(hero)}>ⓘ Plus d'infos</button>
-              )}
-            </div>
-          </div>
-        </section>
+      {category && (
+        <CategoryGrid key={category.id} title={category.name} items={categoryItems} onOpen={open} onBack={leaveCategory} />
       )}
 
-      {!query && histItems.length > 0 && (
-        <Row
-          title="Reprendre"
-          items={histItems}
-          caption={(it) => history.find((h) => h.key === it.key)?.extra?.seriesName}
-          progress={(it) => {
-            const h = history.find((x) => x.key === it.key);
-            return h?.duration ? h.position / h.duration : undefined;
-          }}
-          onOpen={(it) => {
-            const h = history.find((x) => x.key === it.key);
-            if (h) void resumeEntry(h);
-          }}
-          onRemove={(it) => removeHistory(playlist.id, it.key)}
-          removeLabel="Retirer de l'historique"
-          action={{
-            label: "Tout effacer",
-            run: () => {
-              if (window.confirm("Effacer tout l'historique « Reprendre » de cette playlist ?")) clearHistory(playlist.id);
-            },
-          }}
+      <div hidden={!!category}>
+        {hero && (
+          <section className="hero" style={{ backgroundImage: `url("${hero.image}")` }}>
+            <div className="hero-shade">
+              <h2>{hero.name}</h2>
+              {hero.plot && <p>{hero.plot.slice(0, 220)}</p>}
+              <div className="row-actions">
+                <button className="primary" onClick={() => open(hero)}>▶ Lecture</button>
+                {hero.section !== "live" && (
+                  <button className="ghost" onClick={() => setSelected(hero)}>ⓘ Plus d'infos</button>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {!query && histItems.length > 0 && (
+          <Row
+            title="Reprendre"
+            items={histItems}
+            caption={(it) => history.find((h) => h.key === it.key)?.extra?.seriesName}
+            progress={(it) => {
+              const h = history.find((x) => x.key === it.key);
+              return h?.duration ? h.position / h.duration : undefined;
+            }}
+            onOpen={(it) => {
+              const h = history.find((x) => x.key === it.key);
+              if (h) void resumeEntry(h);
+            }}
+            onRemove={(it) => removeHistory(playlist.id, it.key)}
+            removeLabel="Retirer de l'historique"
+            action={{
+              label: "Tout effacer",
+              run: () => {
+                if (window.confirm("Effacer tout l'historique « Reprendre » de cette playlist ?")) clearHistory(playlist.id);
+              },
+            }}
+          />
+        )}
+
+        {!query &&
+          userLists
+            .filter((l) => l.items.length > 0)
+            .map((l) => (
+              <Row
+                key={l.id}
+                title={l.name}
+                items={l.items}
+                onOpen={open}
+                onRemove={(it) => setInList(playlist.id, l.id, it, false)}
+                removeLabel={`Retirer de « ${l.name} »`}
+                action={{ label: "Gérer", run: () => setManagingLists(true) }}
+              />
+            ))}
+
+        {rows.slice(0, rowsShown).map((r) => (
+          <Row key={r.id} title={r.name} items={r.items} onOpen={open} onTitle={query.trim() ? undefined : () => openCategory(r.id)} />
+        ))}
+        {rows.length > rowsShown && (
+          <div className="more">
+            <button className="ghost" onClick={() => setRowsShown((n) => n + PAGE)}>
+              Afficher plus de catégories ({rows.length - rowsShown})
+            </button>
+          </div>
+        )}
+        {total === 0 && <p className="center-msg">{query.trim() ? `Aucun résultat pour « ${query.trim()} ».` : "Rien dans cette section."}</p>}
+      </div>
+
+      {sheet && "person" in sheet && (
+        <Person
+          key={`person:${sheets.length}`}
+          id={sheet.person}
+          catalog={catalog}
+          hidden={prefs.hidden}
+          lang={sheet.lang}
+          onItem={openRelated}
+          onBack={popSheet}
+          onClose={() => setSelected(null)}
         />
       )}
-
-      {!query &&
-        userLists
-          .filter((l) => l.items.length > 0)
-          .map((l) => (
-            <Row
-              key={l.id}
-              title={l.name}
-              items={l.items}
-              onOpen={open}
-              onRemove={(it) => setInList(playlist.id, l.id, it, false)}
-              removeLabel={`Retirer de « ${l.name} »`}
-              action={{ label: "Gérer", run: () => setManagingLists(true) }}
-            />
-          ))}
-
-      {rows.slice(0, rowsShown).map((r) => (
-        <Row key={r.id} title={r.name} items={r.items} onOpen={open} />
-      ))}
-      {rows.length > rowsShown && (
-        <div className="more">
-          <button className="ghost" onClick={() => setRowsShown((n) => n + PAGE)}>
-            Afficher plus de catégories ({rows.length - rowsShown})
-          </button>
-        </div>
-      )}
-      {total === 0 && <p className="center-msg">{query.trim() ? `Aucun résultat pour « ${query.trim()} ».` : "Rien dans cette section."}</p>}
-
-      {selected && (
+      {sheet && "item" in sheet && (
         <Detail
+          key={`item:${sheets.length}:${sheet.item.key}`}
           playlist={playlist}
-          item={selected}
+          item={sheet.item}
+          catalog={catalog}
+          hidden={prefs.hidden}
           onClose={() => setSelected(null)}
+          onBack={sheets.length > 1 ? popSheet : undefined}
+          onPerson={(id) => pushSheet({ person: id, lang: itemLang(catalog, sheet.item) })}
+          onItem={openRelated}
           onPlay={(req) => startPlay(req)}
-          lists={{ count: listsContaining(playlist.id, selected.key).length, open: () => setPicking(selected) }}
+          lists={{ count: listsContaining(playlist.id, sheet.item.key).length, open: () => setPicking(sheet.item) }}
         />
       )}
 

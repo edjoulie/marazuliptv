@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import type { Item } from "../lib/types";
+import Card from "./Card";
 
 const CHUNK = 40;
 
@@ -14,10 +15,12 @@ interface RowProps {
   progress?: (it: Item) => number | undefined;
   /** Sous-titre affiché sur la vignette (ex. « S2 E5 »). */
   caption?: (it: Item) => string | undefined;
+  /** Clic sur le titre : ouvre la page complète de la catégorie. */
+  onTitle?: () => void;
   action?: { label: string; run: () => void };
 }
 
-export default function Row({ title, items, onOpen, onRemove, removeLabel = "Retirer", progress, caption, action }: RowProps) {
+export default function Row({ title, items, onOpen, onRemove, removeLabel, progress, caption, onTitle, action }: RowProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(CHUNK);
 
@@ -35,7 +38,16 @@ export default function Row({ title, items, onOpen, onRemove, removeLabel = "Ret
   return (
     <section className="row">
       <h3>
-        {title} <small>{items.length}</small>
+        {onTitle ? (
+          <button className="row-title" onClick={onTitle} title="Voir toute la catégorie">
+            {title} <small>{items.length}</small>
+            <span className="row-more">Tout voir ›</span>
+          </button>
+        ) : (
+          <>
+            {title} <small>{items.length}</small>
+          </>
+        )}
         {action && (
           <button className="row-action" onClick={action.run}>
             {action.label}
@@ -45,47 +57,9 @@ export default function Row({ title, items, onOpen, onRemove, removeLabel = "Ret
       <div className="row-wrap">
         <button className="row-arrow left" onClick={() => scroll(-1)} aria-label="Précédent">‹</button>
         <div className="row-track" ref={ref} onScroll={onScroll}>
-          {items.slice(0, shown).map((it) => {
-            const p = progress?.(it);
-            const cap = caption?.(it);
-            return (
-              <div
-                key={it.key}
-                className={`card ${it.section}`}
-                role="button"
-                tabIndex={0}
-                onClick={() => onOpen(it)}
-                onKeyDown={(e) => e.key === "Enter" && onOpen(it)}
-                title={it.name}
-              >
-                {onRemove && (
-                  <button
-                    className="card-remove"
-                    aria-label={`${removeLabel} : ${it.name}`}
-                    title={removeLabel}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRemove(it);
-                    }}
-                  >
-                    ✕
-                  </button>
-                )}
-                {it.image ? (
-                  <img src={it.image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={(e) => ((e.target as HTMLImageElement).style.display = "none")} />
-                ) : null}
-                <span className="card-title">
-                  {cap && <em>{cap}</em>}
-                  {it.name}
-                </span>
-                {p !== undefined && p > 0 && (
-                  <span className="card-progress" aria-label={`Vu à ${Math.round(p * 100)} %`}>
-                    <span style={{ width: `${Math.min(100, Math.max(3, p * 100))}%` }} />
-                  </span>
-                )}
-              </div>
-            );
-          })}
+          {items.slice(0, shown).map((it) => (
+            <Card key={it.key} item={it} onOpen={onOpen} onRemove={onRemove} removeLabel={removeLabel} progress={progress?.(it)} caption={caption?.(it)} />
+          ))}
         </div>
         <button className="row-arrow right" onClick={() => scroll(1)} aria-label="Suivant">›</button>
       </div>
