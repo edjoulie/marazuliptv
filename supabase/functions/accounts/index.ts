@@ -91,9 +91,11 @@ async function request(b: Record<string, unknown>): Promise<Response> {
   return json(200, { ok: true });
 }
 
-async function isAdmin(req: Request): Promise<boolean> {
+/** null : session absente, expirée ou fermée. */
+async function isAdmin(req: Request): Promise<boolean | null> {
   const u = await fetch(`${URL_}/auth/v1/user`, { headers: { apikey: ANON, Authorization: req.headers.get("Authorization") ?? "" } });
-  if (!u.ok) return false;
+  if (u.status >= 500) throw new Error(`auth ${u.status}`);
+  if (!u.ok) return null;
   const { id } = await u.json();
   if (!/^[0-9a-f-]{36}$/.test(String(id))) return false;
   return ((await (await db(`app_admins?select=user_id&user_id=eq.${id}`)).json()) as unknown[]).length === 1;
@@ -127,7 +129,9 @@ Deno.serve(async (req) => {
     const b = JSON.parse(text || "{}");
     if (b.action === "request") return await request(b);
     if (b.action !== "approve" && b.action !== "refuse") return json(400, { error: "Action inconnue" });
-    if (!(await isAdmin(req))) return json(403, { error: "Réservé à l'administrateur" });
+    const admin = await isAdmin(req);
+    if (admin === null) return json(401, { error: "Ta session a expiré. Déconnecte-toi puis reconnecte-toi." });
+    if (!admin) return json(403, { error: "Réservé à l'administrateur" });
     return await decide(String(b.id ?? ""), b.action === "approve");
   } catch (e) {
     console.error(e instanceof Error ? e.message : e);

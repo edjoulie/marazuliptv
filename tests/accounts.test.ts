@@ -67,7 +67,7 @@ test("demande : plafond anti-abus", async () => {
 test("décision : réservée à l'administrateur", async () => {
   await call({ action: "request", email: "lea@exemple.fr" });
   const id = rows[0].id;
-  for (const token of ["", "user"]) assert.equal((await call({ action: "approve", id }, token)).status, 403);
+  for (const [token, status] of [["", 401], ["fermee", 401], ["user", 403]] as const) assert.equal((await call({ action: "approve", id }, token)).status, status);
   assert.equal(invites.length, 0);
   assert.equal((await call({ action: "approve", id }, "admin")).status, 200);
   assert.deepEqual(invites, ["lea@exemple.fr"]);

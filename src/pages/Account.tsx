@@ -115,7 +115,7 @@ export default function Account({ email, requests, onRequestsChanged }: AccountP
         <PasswordForm label="Changer le mot de passe" email={email} onDone={() => setSaved(true)} />
       </div>
       <div>
-        <button className="ghost" onClick={() => supabase.auth.signOut()}>Déconnexion</button>
+        <button className="ghost" onClick={() => supabase.auth.signOut({ scope: "local" }) /* cet appareil seulement */}>Déconnexion</button>
       </div>
     </main>
   );
