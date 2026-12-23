@@ -20,6 +20,11 @@ export const authLink = {
 };
 if (authLink.type && link.has("access_token")) sessionStorage.setItem(PENDING, authLink.type);
 
+// Lien ouvert dans un onglet où le site est déjà affiché : seule la fin de l'adresse change, le navigateur ne recharge rien.
+window.addEventListener("hashchange", () => {
+  if (new URLSearchParams(window.location.hash.slice(1)).has("token_hash")) window.location.reload();
+});
+
 export function clearAuthLink(): void {
   authLink.type = null;
   authLink.token = null;
