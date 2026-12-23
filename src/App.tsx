@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { authLink, supabase, supabaseConfigured } from "./lib/supabase";
+import { pendingRequests, type AccountRequest } from "./lib/accounts";
 import { listPlaylists } from "./lib/store";
 import type { Playlist } from "./lib/types";
 import Login from "./pages/Login";
@@ -20,6 +21,19 @@ export default function App() {
     const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
     return () => data.subscription.unsubscribe();
   }, []);
+
+  // Demandes de compte : relues au retour sur l'onglet, pour que la pastille reste juste.
+  const [requests, setRequests] = useState<AccountRequest[] | null>(null);
+  const loadRequests = async () => setRequests(await pendingRequests());
+  useEffect(() => {
+    setRequests(null);
+    if (!session) return;
+    const load = () => document.visibilityState === "visible" && void loadRequests().catch(console.warn);
+    load();
+    document.addEventListener("visibilitychange", load);
+    return () => document.removeEventListener("visibilitychange", load);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.user.id]);
 
   const refresh = async () => {
     const list = await listPlaylists();
@@ -79,11 +93,12 @@ export default function App() {
         {view !== "account" && (
           <button className="ghost" onClick={() => setView("account")}>
             Mon compte
+            {!!requests?.length && <span className="badge" title="Demandes de compte en attente">{requests.length}</span>}
           </button>
         )}
       </header>
       {view === "account" ? (
-        <Account email={session.user.email} />
+        <Account email={session.user.email} requests={requests} onRequestsChanged={loadRequests} />
       ) : view === "playlists" || !active ? (
         <Playlists
           playlists={playlists}

@@ -126,3 +126,35 @@ create policy "own list items" on public.list_items for all to authenticated
   with check ((select auth.uid()) = user_id and exists (select 1 from public.lists l where l.id = list_id and l.user_id = (select auth.uid())));
 revoke all on public.lists from anon;
 revoke all on public.list_items from anon;
+
+-- ---------------------------------------------------------------- demandes de compte
+-- Administrateurs : ajoutés à la main (SQL Editor), jamais depuis le site.
+create table if not exists public.app_admins (
+  user_id uuid primary key references auth.users (id) on delete cascade
+);
+create table if not exists public.account_requests (
+  id uuid primary key default gen_random_uuid(),
+  email text not null unique check (char_length(email) between 5 and 254 and email = lower(email)),
+  name text check (char_length(name) <= 60),
+  status text not null default 'pending' check (status in ('pending', 'approved', 'refused')),
+  created_at timestamptz not null default now(),
+  decided_at timestamptz
+);
+create index if not exists account_requests_recent on public.account_requests (created_at desc);
+
+alter table public.app_admins enable row level security;
+alter table public.account_requests enable row level security;
+
+-- Lecture seule pour l'administrateur ; toutes les écritures passent par la fonction « accounts ».
+drop policy if exists "own admin row" on public.app_admins;
+create policy "own admin row" on public.app_admins for select to authenticated
+  using ((select auth.uid()) = user_id);
+drop policy if exists "admins read requests" on public.account_requests;
+create policy "admins read requests" on public.account_requests for select to authenticated
+  using (exists (select 1 from public.app_admins a where a.user_id = (select auth.uid())));
+
+revoke all on public.app_admins, public.account_requests from anon, authenticated;
+grant select on public.app_admins, public.account_requests to authenticated;
+grant select on public.app_admins to service_role;
+grant select, insert, update, delete on public.account_requests to service_role;
+-- insert into public.app_admins select id from auth.users where email = 'admin@exemple.fr';

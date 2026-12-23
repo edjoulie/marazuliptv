@@ -332,3 +332,10 @@ html, body { max-width: 100%; overflow-x: hidden; }
 ul.welcome { padding-left: 1.2rem; }
 .login-card label, .pw-form label { font-size: 0.9rem; color: #ccc; margin-bottom: -0.6rem; }
 .pw-form label.pw-show { margin: 0; }
+
+/* demandes de compte */
+.trap { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+.badge { display: inline-block; min-width: 1.3em; margin-left: 0.4rem; padding: 0 0.35em; border-radius: 99px; background: var(--red); color: #fff; font-size: 0.8em; font-weight: 700; text-align: center; }
+.request { display: flex; justify-content: space-between; align-items: center; gap: 0.8rem; flex-wrap: wrap; padding: 0.8rem; background: #2a2a2a; border-radius: 6px; }
+.request > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+.request small { display: block; color: var(--muted); }

@@ -46,8 +46,9 @@ Sans cet en-tête, aucun lecteur web sans serveur ne peut charger le catalogue.
 4. Authentication → Emails : SMTP personnalisé, puis coller `supabase/templates/invite.html` (Invite user) et `recovery.html` (Reset password).
 5. Authentication → Users → **Invite user** pour chaque personne (elle choisit son mot de passe).
 6. Acteurs et recommandations : déployer `supabase/functions/tmdb` (sans vérification JWT) et créer le secret `TMDB_KEY`.
-7. Authentication → URL Configuration → Site URL : `http://tv.lhib.io`.
-8. Project Settings → API : note l'URL du projet et la clé `anon`.
+7. Demandes de compte : déployer `supabase/functions/accounts` (sans vérification JWT) et ajouter l'administrateur dans `app_admins` (dernière ligne de `schema.sql`). Il accepte ou refuse depuis « Mon compte ».
+8. Authentication → URL Configuration → Site URL : `http://tv.lhib.io`.
+9. Project Settings → API : note l'URL du projet et la clé `anon`.
 
 ### 2. GitHub
 1. Crée le repo `marazuliptv` et pousse ce code sur `main`.

@@ -1,4 +1,6 @@
 import { useState } from "react";
+import Requests from "../components/Requests";
+import type { AccountRequest } from "../lib/accounts";
 import { authLink, clearAuthLink, supabase } from "../lib/supabase";
 
 const MIN = 8;
@@ -93,12 +95,20 @@ export function SetPassword({ email, onDone }: { email?: string; onDone: () => v
   );
 }
 
-export default function Account({ email }: { email?: string }) {
+interface AccountProps {
+  email?: string;
+  /** null si l'utilisateur n'est pas administrateur. */
+  requests: AccountRequest[] | null;
+  onRequestsChanged: () => Promise<void>;
+}
+
+export default function Account({ email, requests, onRequestsChanged }: AccountProps) {
   const [saved, setSaved] = useState(false);
   return (
     <main className="page">
       <h2>Mon compte</h2>
       {email && <p className="hint">Connecté avec {email}</p>}
+      {requests && <Requests requests={requests} onChanged={onRequestsChanged} />}
       <div className="pl-form">
         <h3>Changer mon mot de passe</h3>
         {saved && <p className="ok">Mot de passe modifié.</p>}
