@@ -47,20 +47,21 @@ export default function Playlists({ playlists, onChanged, onOpen }: Props) {
   };
 
   const remove = async (p: Playlist) => {
-    if (!confirm(`Supprimer la playlist « ${p.name} » ?`)) return;
+    if (!confirm(`Supprimer l'abonnement « ${p.name} » ?`)) return;
     await deletePlaylist(p.id);
     await onChanged();
   };
 
   return (
     <main className="page">
-      <h2>Mes playlists</h2>
+      <h2>Mes abonnements</h2>
+      {!playlists.length && <p className="hint">Ajoute ton abonnement TV pour commencer. Les informations à saisir sont celles que ton fournisseur t'a envoyées.</p>}
       <div className="pl-list">
         {playlists.map((p) => (
           <div key={p.id} className="pl-card">
             <div>
               <strong>{p.name}</strong>
-              <small>{p.kind === "xtream" ? `Xtream · ${p.server}` : "M3U"}</small>
+              <small>{p.kind === "xtream" ? p.server : "Ajouté avec un lien"}</small>
             </div>
             <div className="row-actions">
               <button className="primary" onClick={() => onOpen(p.id)}>Ouvrir</button>
@@ -73,29 +74,36 @@ export default function Playlists({ playlists, onChanged, onOpen }: Props) {
 
       {!form && (
         <button className="primary" onClick={() => setForm({ ...empty })}>
-          + Ajouter une playlist
+          + Ajouter un abonnement
         </button>
       )}
 
       {form && (
         <form className="pl-form" onSubmit={save}>
-          <h3>{form.id ? "Modifier" : "Nouvelle playlist"}</h3>
+          <h3>{form.id ? "Modifier" : "Nouvel abonnement"}</h3>
           <div className="seg">
             {(["xtream", "m3u"] as PlaylistKind[]).map((k) => (
               <button type="button" key={k} className={form.kind === k ? "on" : ""} onClick={() => set("kind", k)}>
-                {k === "xtream" ? "Xtream Codes" : "Lien M3U"}
+                {k === "xtream" ? "J'ai des identifiants" : "J'ai un lien"}
               </button>
             ))}
           </div>
-          <input placeholder="Nom (ex : Maison)" value={form.name ?? ""} onChange={(e) => set("name", e.target.value)} required />
+          <label htmlFor="sub-name">Donne-lui un nom</label>
+          <input id="sub-name" placeholder="Exemple : Maison" value={form.name ?? ""} onChange={(e) => set("name", e.target.value)} required />
           {form.kind === "xtream" ? (
             <>
-              <input placeholder="Serveur (http://exemple.com:8080)" value={form.server ?? ""} onChange={(e) => set("server", e.target.value)} required />
-              <input placeholder="Nom d'utilisateur" value={form.username ?? ""} onChange={(e) => set("username", e.target.value)} required autoComplete="off" />
-              <input type="password" placeholder="Mot de passe" value={form.password ?? ""} onChange={(e) => set("password", e.target.value)} required autoComplete="new-password" />
+              <label htmlFor="sub-server">Adresse du serveur</label>
+              <input id="sub-server" placeholder="http://exemple.com:8080" value={form.server ?? ""} onChange={(e) => set("server", e.target.value)} required />
+              <label htmlFor="sub-user">Nom d'utilisateur</label>
+              <input id="sub-user" value={form.username ?? ""} onChange={(e) => set("username", e.target.value)} required autoComplete="off" />
+              <label htmlFor="sub-pass">Mot de passe</label>
+              <input id="sub-pass" type="password" value={form.password ?? ""} onChange={(e) => set("password", e.target.value)} required autoComplete="new-password" />
             </>
           ) : (
-            <input placeholder="URL de la playlist M3U" value={form.m3u_url ?? ""} onChange={(e) => set("m3u_url", e.target.value)} required />
+            <>
+              <label htmlFor="sub-link">Lien reçu de ton fournisseur</label>
+              <input id="sub-link" placeholder="http://…" value={form.m3u_url ?? ""} onChange={(e) => set("m3u_url", e.target.value)} required />
+            </>
           )}
           {msg && <p className={msg.ok ? "ok" : "error"}>{msg.text}</p>}
           <div className="row-actions">

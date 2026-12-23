@@ -26,7 +26,7 @@ test("autres réponses rendues telles quelles, sans nouvelle tentative", async (
 
 test("panne durable : message clair", async () => {
   const s = seq(502);
-  await assert.rejects(withRetry(s.run, [1, 1, 1]), /serveur IPTV ne répond pas \(502\)/);
+  await assert.rejects(withRetry(s.run, [1, 1, 1]), /fournisseur TV ne répond pas \(502\)/);
   assert.equal(s.calls(), 4);
   await assert.rejects(withRetry(seq(new Error("Relais injoignable")).run, [1]), /Relais injoignable/);
 });

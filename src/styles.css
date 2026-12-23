@@ -330,7 +330,7 @@ html, body { max-width: 100%; overflow-x: hidden; }
 .pw-show input { width: 18px; height: 18px; padding: 0; accent-color: var(--red); }
 .welcome { margin: 0; line-height: 1.5; }
 ul.welcome { padding-left: 1.2rem; }
-.login-card label, .pw-form label { font-size: 0.9rem; color: #ccc; margin-bottom: -0.6rem; }
+.login-card label, .pw-form label, .pl-form > label { font-size: 0.9rem; color: #ccc; margin-bottom: -0.6rem; }
 .pw-form label.pw-show { margin: 0; }
 
 /* demandes de compte */

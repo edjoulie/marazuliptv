@@ -78,10 +78,10 @@ export function SetPassword({ email, onDone }: { email?: string; onDone: () => v
         <h2>{invite ? "Bienvenue !" : "Nouveau mot de passe"}</h2>
         {invite && (
           <>
-            <p className="welcome">Un compte vient d'être créé pour toi sur ce lecteur IPTV privé. Tu pourras :</p>
+            <p className="welcome">Un compte vient d'être créé pour toi sur ce site privé pour regarder des films, des séries et la télé. Tu pourras :</p>
             <ul className="welcome">
-              <li>ajouter ta propre playlist (identifiants Xtream ou lien M3U)</li>
-              <li>regarder films, séries et TV dans ton navigateur</li>
+              <li>ajouter ton abonnement TV, avec les identifiants que tu as reçus</li>
+              <li>regarder films, séries et chaînes TV dans ton navigateur, sans rien installer</li>
               <li>choisir la langue audio et les sous-titres</li>
               <li>reprendre ta lecture sur un autre appareil</li>
             </ul>

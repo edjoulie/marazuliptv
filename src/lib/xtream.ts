@@ -3,10 +3,7 @@ import type { Catalog, Category, Episode, Item, Playlist } from "./types";
 
 export class CorsError extends Error {
   constructor(server: string) {
-    super(
-      `Le serveur ${server} refuse les requêtes venant d'un site web (CORS) ou est injoignable. ` +
-        `Sans en-tête Access-Control-Allow-Origin, aucun lecteur web sans serveur ne peut lire ce catalogue.`,
-    );
+    super(`Ton fournisseur TV (${server}) ne répond pas ou refuse la connexion.`);
     this.name = "CorsError";
   }
 }
@@ -18,7 +15,7 @@ export function normalizeServer(server: string): string {
 }
 
 function creds(p: Playlist) {
-  if (!p.server || !p.username || !p.password) throw new Error("Playlist Xtream incomplète");
+  if (!p.server || !p.username || !p.password) throw new Error("Abonnement incomplet : modifie-le pour compléter les identifiants");
   return { server: normalizeServer(p.server), u: encodeURIComponent(p.username), pw: encodeURIComponent(p.password) };
 }
 
@@ -33,7 +30,7 @@ async function api<T>(p: Playlist, action?: string, extra: Record<string, string
     if (needsRelay(url)) throw e;
     throw new CorsError(server);
   }
-  if (!res.ok) throw new Error(`Erreur serveur IPTV (${res.status})`);
+  if (!res.ok) throw new Error(`Erreur du fournisseur TV (${res.status})`);
   return (await res.json()) as T;
 }
 
@@ -46,7 +43,7 @@ const str = (v: unknown) => (v === null || v === undefined ? undefined : String(
 export async function checkAccount(p: Playlist): Promise<{ status?: string; exp?: string }> {
   const r = await api<Raw>(p);
   const ui = r?.user_info ?? {};
-  if (ui.auth === 0) throw new Error("Identifiants refusés par le serveur IPTV");
+  if (ui.auth === 0) throw new Error("Identifiants refusés par le fournisseur TV");
   return { status: str(ui.status), exp: ui.exp_date ? new Date(Number(ui.exp_date) * 1000).toLocaleDateString("fr-FR") : undefined };
 }
 

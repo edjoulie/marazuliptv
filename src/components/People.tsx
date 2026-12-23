@@ -110,7 +110,7 @@ export default function Person({ id, catalog, hidden, lang, onItem, onBack, onCl
                   ))}
                 </div>
               ) : (
-                <p className="hint">Aucun autre titre trouvé dans ta playlist.</p>
+                <p className="hint">Aucun autre titre trouvé dans ton abonnement.</p>
               )}
               {missing.length > 0 && (
                 <details>

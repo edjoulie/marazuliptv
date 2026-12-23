@@ -40,7 +40,7 @@ export function loadCatalog(p: Playlist, force = false): Promise<Catalog> {
   const job = (async () => {
     await prepareImages();
     if (p.kind === "xtream") return loadXtreamCatalog(p);
-    if (!p.m3u_url) throw new Error("URL M3U manquante");
+    if (!p.m3u_url) throw new Error("Lien de l'abonnement manquant");
     let res: Response;
     try {
       res = await iptvFetch(p.m3u_url);
@@ -48,7 +48,7 @@ export function loadCatalog(p: Playlist, force = false): Promise<Catalog> {
       if (needsRelay(p.m3u_url)) throw e;
       throw new CorsError(new URL(p.m3u_url).host);
     }
-    if (!res.ok) throw new Error(`Erreur au téléchargement de la playlist (${res.status})`);
+    if (!res.ok) throw new Error(`Erreur au chargement de l'abonnement (${res.status})`);
     return parseM3U(await res.text());
   })();
   cache.set(p.id, job);

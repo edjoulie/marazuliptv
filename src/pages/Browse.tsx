@@ -251,7 +251,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
         <p className="error">{error.message}</p>
         {error instanceof CorsError && (
           <p className="hint">
-            Le plus souvent, c'est passager : le serveur IPTV limite les connexions trop nombreuses. Patiente quelques minutes puis réessaie.
+            Le plus souvent, c'est passager : le fournisseur TV limite les connexions trop nombreuses. Patiente quelques minutes puis réessaie.
           </p>
         )}
         <button className="primary" onClick={() => loadCatalog(playlist, true).then(setCatalog, setError)}>
@@ -338,7 +338,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
             action={{
               label: "Tout effacer",
               run: () => {
-                if (window.confirm("Effacer tout l'historique « Reprendre » de cette playlist ?")) clearHistory(playlist.id);
+                if (window.confirm("Effacer tout l'historique « Reprendre » de cet abonnement ?")) clearHistory(playlist.id);
               },
             }}
           />

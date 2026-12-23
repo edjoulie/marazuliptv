@@ -88,7 +88,7 @@ export default function App() {
         )}
         <div className="spacer" />
         <button className="ghost" onClick={() => setView(view === "browse" ? "playlists" : "browse")}>
-          {view === "browse" ? "Mes playlists" : "Retour"}
+          {view === "browse" ? "Mes abonnements" : "Retour"}
         </button>
         {view !== "account" && (
           <button className="ghost" onClick={() => setView("account")}>

@@ -7,7 +7,7 @@ export async function withRetry(run: () => Promise<Response>, delays = [1000, 30
     try {
       const res = await run();
       if (!BUSY.includes(res.status)) return res;
-      if (last) throw new Error(`Le serveur IPTV ne répond pas (${res.status}). C'est souvent passager : réessaie dans quelques minutes.`);
+      if (last) throw new Error(`Ton fournisseur TV ne répond pas (${res.status}). C'est souvent passager : réessaie dans quelques minutes.`);
     } catch (e) {
       if (last) throw e;
     }
