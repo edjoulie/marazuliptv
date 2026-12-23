@@ -85,5 +85,5 @@ export async function prepareImages(): Promise<void> {
 export function imageSrc(url: string): string {
   if (!needsRelay(url)) return url;
   if (url.startsWith("http://image.tmdb.org/")) return url.replace("http:", "https:");
-  return imageKey ? `${RELAY_URL}/img?k=${imageKey}&u=${encodeURIComponent(url)}` : url;
+  return imageKey ? `${RELAY_URL}/img?k=${imageKey}&u=${encodeURIComponent(url)}` : "data:,"; // sans clé : pas d'affiche, plutôt qu'un contenu http:// sur une page sécurisée
 }
