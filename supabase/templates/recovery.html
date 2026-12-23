@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="fr">
+<body style="margin:0;padding:0;background:#f2f2f2;">
+<div style="display:none;max-height:0;overflow:hidden;">Le lien pour choisir un nouveau mot de passe.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f2f2f2;padding:24px 12px;">
+<tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:8px;font-family:Helvetica,Arial,sans-serif;color:#222222;font-size:16px;line-height:1.5;">
+<tr><td style="background:#141414;border-radius:8px 8px 0 0;padding:20px 28px;font-size:24px;font-weight:bold;color:#e50914;">MARAZUL<span style="color:#ffffff;">IPTV</span></td></tr>
+<tr><td style="padding:28px;">
+<h1 style="margin:0 0 16px;font-size:22px;">Choisis un nouveau mot de passe</h1>
+<p style="margin:0;">Bonjour,<br><br>Tu as demandé à changer le mot de passe de ton compte <strong>MarazulIPTV</strong> ({{ .Email }}) sur tv.lhib.io.</p>
+<p style="margin:24px 0;"><a href="{{ .SiteURL }}/#type=recovery&amp;token_hash={{ .TokenHash }}" style="display:inline-block;background:#e50914;color:#ffffff;text-decoration:none;font-weight:bold;padding:13px 24px;border-radius:6px;">Choisir un nouveau mot de passe</a></p>
+<p style="margin:0;font-size:13px;color:#666666;">Ce lien ne sert qu'une fois. Tu n'as rien demandé ? Ignore ce message : ton mot de passe reste le même.</p>
+</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

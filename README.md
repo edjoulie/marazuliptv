@@ -31,7 +31,9 @@ Sans cet en-tête, aucun lecteur web sans serveur ne peut charger le catalogue.
 1. Crée un projet sur supabase.com (offre gratuite suffisante).
 2. SQL Editor → colle et exécute `supabase/schema.sql`.
 3. Authentication → Providers → Email : **désactive « Allow new users to sign up »** (site privé).
-4. Authentication → Users → **Add user** pour chaque personne (email + mot de passe).
+4. Authentication → Emails : SMTP personnalisé, puis coller `supabase/templates/invite.html` (Invite user) et `recovery.html` (Reset password). Site URL : `http://tv.lhib.io`.
+5. Authentication → Users → **Invite user** pour chaque personne (elle choisit son mot de passe).
+6. Acteurs et recommandations : déployer `supabase/functions/tmdb` (sans vérification JWT) et créer le secret `TMDB_KEY`.
 5. Authentication → URL Configuration → Site URL : `http://tv.lhib.io`.
 6. Project Settings → API : note l'URL du projet et la clé `anon`.
 

@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { supabase, supabaseConfigured } from "./lib/supabase";
+import { authLink, supabase, supabaseConfigured } from "./lib/supabase";
 import { listPlaylists } from "./lib/store";
 import type { Playlist } from "./lib/types";
 import Login from "./pages/Login";
 import Playlists from "./pages/Playlists";
 import Browse from "./pages/Browse";
+import Account, { SetPassword } from "./pages/Account";
 
 export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [activeId, setActiveId] = useState<string | null>(() => localStorage.getItem("mz.active"));
-  const [view, setView] = useState<"browse" | "playlists">("browse");
+  const [view, setView] = useState<"browse" | "playlists" | "account">("browse");
+  const [settingPassword, setSettingPassword] = useState(authLink.type !== null);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -29,7 +31,7 @@ export default function App() {
   useEffect(() => {
     if (session) refresh().catch(console.error);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session]);
+  }, [session?.user.id]);
 
   useEffect(() => {
     if (activeId) localStorage.setItem("mz.active", activeId);
@@ -56,6 +58,7 @@ export default function App() {
     );
 
   if (session === undefined) return <div className="center-msg">Chargement…</div>;
+  if (settingPassword && (session || authLink.token)) return <SetPassword email={session?.user.email} onDone={() => setSettingPassword(false)} />;
   if (!session) return <Login />;
 
   const active = playlists.find((p) => p.id === activeId) ?? null;
@@ -85,11 +88,15 @@ export default function App() {
         <button className="ghost" onClick={() => setView(view === "browse" ? "playlists" : "browse")}>
           {view === "browse" ? "Mes playlists" : "Retour"}
         </button>
-        <button className="ghost" onClick={() => supabase.auth.signOut()}>
-          Déconnexion
-        </button>
+        {view !== "account" && (
+          <button className="ghost" onClick={() => setView("account")}>
+            Mon compte
+          </button>
+        )}
       </header>
-      {view === "playlists" || !active ? (
+      {view === "account" ? (
+        <Account email={session.user.email} />
+      ) : view === "playlists" || !active ? (
         <Playlists
           playlists={playlists}
           onChanged={refresh}

@@ -1,10 +1,12 @@
 import { useState } from "react";
-import { supabase } from "../lib/supabase";
+import { authLink, supabase } from "../lib/supabase";
 
 export default function Login() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    authLink.failed ? "Ce lien a expiré ou a déjà servi. Saisis ton email puis clique sur « Mot de passe oublié ? »." : null,
+  );
   const [busy, setBusy] = useState(false);
   const [resetSent, setResetSent] = useState(false);
 
@@ -26,23 +28,26 @@ export default function Login() {
 
   return (
     <div className="login-bg">
-      <form className="login-card" onSubmit={submit}>
+      <form className="login-card" id="login" name="login" method="post" action="/" onSubmit={submit}>
         <h1 className="logo big">
           marazul<span>iptv</span>
         </h1>
         <h2>Connexion</h2>
-        <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required />
+        <label htmlFor="username">Email</label>
+        <input id="username" name="username" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required />
+        <label htmlFor="password">Mot de passe</label>
         <input
+          id="password"
+          name="password"
           type="password"
-          placeholder="Mot de passe"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           autoComplete="current-password"
           required
         />
         {error && <p className="error">{error}</p>}
-        {resetSent && <p className="ok">Email de réinitialisation envoyé.</p>}
-        <button className="primary" disabled={busy}>
+        {resetSent && <p className="ok">Email envoyé : ouvre le lien pour choisir un nouveau mot de passe.</p>}
+        <button type="submit" className="primary" disabled={busy}>
           {busy ? "Connexion…" : "Se connecter"}
         </button>
         <button type="button" className="link" onClick={reset}>
