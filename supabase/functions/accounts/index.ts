@@ -2,13 +2,18 @@
  * Demandes de compte.
  * - request : ouvert à tous (page de connexion). La réponse est toujours la même : on ne révèle pas qui a un compte.
  * - approve / refuse : réservé aux utilisateurs listés dans app_admins. « approve » envoie l'invitation Supabase.
+ * Chaque demande prévient les administrateurs par email si le secret SMTP_PASS existe (mot de passe de la boîte SMTP_USER).
  * À déployer sans vérification JWT de la passerelle : les droits sont contrôlés ici.
  */
 declare const Deno: { env: { get(k: string): string | undefined }; serve(h: (r: Request) => Promise<Response>): void };
+declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
 const URL_ = Deno.env.get("SUPABASE_URL")!;
 const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const SMTP_USER = Deno.env.get("SMTP_USER") ?? "ejoulie@lhib.io";
+const SMTP_PASS = Deno.env.get("SMTP_PASS");
+const SITE = "https://tv.lhib.io";
 const MAX_PER_HOUR = 15;
 const MAX_PENDING = 100;
 
@@ -35,6 +40,34 @@ interface Row {
   status: "pending" | "approved" | "refused";
 }
 
+/** Email aux administrateurs. Un échec est journalisé mais ne bloque jamais la demande. */
+async function notify(email: string, name: string | null): Promise<void> {
+  if (!SMTP_PASS) return;
+  try {
+    const admins = (await (await db("app_admins?select=user_id")).json()) as { user_id: string }[];
+    const to: string[] = [];
+    for (const a of admins) {
+      const r = await fetch(`${URL_}/auth/v1/admin/users/${a.user_id}`, { headers: service });
+      if (r.ok) to.push((await r.json()).email);
+    }
+    if (!to.length) return;
+    // @ts-ignore module fourni par Deno
+    const { default: nodemailer } = await import("npm:nodemailer@11.1.0");
+    const port = Number(Deno.env.get("SMTP_PORT") ?? 465);
+    const mail = nodemailer.createTransport({ host: Deno.env.get("SMTP_HOST") ?? "smtp.ionos.fr", port, secure: true, auth: { user: SMTP_USER, pass: SMTP_PASS } });
+    await mail.sendMail({
+      from: { name: "Marazuliptv", address: SMTP_USER },
+      to,
+      subject: `Demande de compte : ${email}`,
+      text: `Nouvelle demande de compte sur MarazulIPTV.\n\nEmail : ${email}\nNom : ${name ?? "non précisé"}\n\nPour accepter ou refuser, ouvre ${SITE} puis « Mon compte ».\n`,
+    });
+    console.log("alerte envoyée");
+  } catch (e) {
+    console.error("alerte non envoyée :", e instanceof Error ? e.message : e);
+  }
+}
+const inBackground = (p: Promise<unknown>) => typeof EdgeRuntime !== "undefined" && EdgeRuntime?.waitUntil(p);
+
 async function request(b: Record<string, unknown>): Promise<Response> {
   const email = String(b.email ?? "").trim().toLowerCase();
   const name = String(b.name ?? "").replace(/\s+/g, " ").trim().slice(0, 60) || null;
@@ -44,14 +77,17 @@ async function request(b: Record<string, unknown>): Promise<Response> {
   const [known] = (await (await db(`account_requests?select=id,email,status&email=eq.${encodeURIComponent(email)}`)).json()) as Row[];
   if (known) {
     // Invitation perdue ou expirée : la demande revient dans la liste. Un refus reste un refus.
-    if (known.status === "approved")
+    if (known.status === "approved") {
       await db(`account_requests?id=eq.${known.id}`, { method: "PATCH", body: JSON.stringify({ status: "pending", created_at: new Date().toISOString(), decided_at: null }) });
+      inBackground(notify(email, name));
+    }
     return json(200, { ok: true });
   }
   const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
   const [recent, pending] = await Promise.all([count(`created_at=gte.${encodeURIComponent(hourAgo)}`), count("status=eq.pending")]);
   if (recent >= MAX_PER_HOUR || pending >= MAX_PENDING) return json(429, { error: "Trop de demandes en ce moment. Réessaie plus tard." });
   await db("account_requests?on_conflict=email", { method: "POST", headers: { Prefer: "resolution=ignore-duplicates" }, body: JSON.stringify({ email, name }) });
+  inBackground(notify(email, name));
   return json(200, { ok: true });
 }
 
