@@ -20,7 +20,7 @@ import {
   type HistoryEntry,
 } from "../lib/library";
 import { itemLang, norm } from "../lib/titles";
-import { RELAY_URL } from "../lib/relay";
+import { imageSrc, RELAY_URL } from "../lib/relay";
 import Row from "../components/Row";
 import CategoryGrid from "../components/CategoryGrid";
 import Detail from "../components/Detail";
@@ -306,7 +306,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
 
       <div hidden={!!category}>
         {hero && (
-          <section className="hero" style={{ backgroundImage: `url("${hero.image}")` }}>
+          <section className="hero" style={{ backgroundImage: `url("${imageSrc(hero.image!)}")` }}>
             <div className="hero-shade">
               <h2>{hero.name}</h2>
               {hero.plot && <p>{hero.plot.slice(0, 220)}</p>}

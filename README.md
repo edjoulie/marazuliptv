@@ -6,9 +6,21 @@ Lecteur IPTV web type Netflix, multi-utilisateurs : chacun se connecte avec emai
 - Comptes et playlists : Supabase (Auth + Postgres avec Row Level Security)
 - Lecteur : [movi-player](https://www.npmjs.com/package/movi-player) (FFmpeg compilé en WebAssembly), avec repli sur le lecteur natif du navigateur
 
-## Pourquoi le site doit être en HTTP
+## Passer en HTTPS
+Le site fonctionne en `http://` comme en `https://` avec le même code. En HTTPS, le navigateur bloque tout ce qui est en HTTP : catalogue, fiches, guide TV et affiches passent alors par le relais, lui-même en HTTPS (Caddy, certificat Let's Encrypt automatique). Si le relais est éteint, le catalogue ne s'affiche plus.
 
-Les serveurs Xtream envoient en `http://`. Une page en `https://` n'a pas le droit de les lire (contenu mixte). Le site est donc publié **en HTTP** sur ton domaine.
+À faire dans cet ordre :
+1. Box : rediriger le port externe **443 (TCP)** vers le port **8443** de la machine du relais.
+2. Mettre le relais à jour (`relay/update.sh`), puis vérifier que `https://relay.lhib.io/health` répond.
+3. DNS : supprimer l'enregistrement **CAA** de `tv` s'il interdit les certificats (`0 issue ";"`).
+4. GitHub → Settings → Pages : attendre le certificat, tester `https://tv.lhib.io`, puis cocher **Enforce HTTPS**. (Si le certificat n'arrive pas : retirer puis remettre le domaine.)
+5. Supabase → Authentication → URL Configuration → Site URL : `https://tv.lhib.io`.
+
+Retour arrière : décocher « Enforce HTTPS ».
+
+## Limites tant que le site reste en HTTP
+
+Les serveurs Xtream envoient en `http://`. Une page en `https://` n'a pas le droit de les lire directement (contenu mixte). Sans relais en HTTPS, le site doit donc rester **en HTTP**.
 
 Conséquences :
 1. **Sécurité** : le login part en HTTPS vers Supabase, mais la page elle-même peut être modifiée sur un réseau piégé (Wi-Fi public). Utilise un mot de passe unique pour ce site.

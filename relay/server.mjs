@@ -2,17 +2,26 @@
 // - Fetches IPTV streams server-side (no CORS problem in the browser)
 // - Copies the video, converts the selected audio track to AAC stereo (Dolby/DTS become playable)
 // - Extracts the selected text subtitle track as WebVTT cues
+// - On an https:// page, also passes the IPTV catalogue (/fetch) and http:// posters (/img), which browsers would block
 // - Only for signed-in marazuliptv users, and only towards the hosts of their own playlists
 import http from "node:http";
+import https from "node:https";
+import net from "node:net";
+import dns from "node:dns";
+import fs from "node:fs";
+import zlib from "node:zlib";
+import { pipeline } from "node:stream";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 
 const PORT = Number(process.env.PORT || 8080);
 const SB_URL = process.env.SUPABASE_URL;
 const SB_KEY = process.env.SUPABASE_ANON_KEY;
-const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "http://tv.lhib.io").split(",").map((s) => s.trim());
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "http://tv.lhib.io,https://tv.lhib.io").split(",").map((s) => s.trim());
 const UA = process.env.STREAM_USER_AGENT || "VLC/3.0.20 LibVLC/3.0.20";
 const TEST_MODE = process.env.RELAY_TEST === "1"; // local tests only: skips Supabase auth
+
+const ALLOW_PRIVATE = process.env.RELAY_ALLOW_PRIVATE === "1"; // local tests only: lets /fetch and /img reach the LAN
 
 const COPY_VIDEO = new Set(["h264", "hevc", "av1", "vp9"]);
 const TEXT_SUBS = new Set(["subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"]);
@@ -83,6 +92,102 @@ function allowedUrl(auth, url) {
   }
   if (!/^https?:$/.test(u.protocol)) return false;
   return auth.hosts === null || auth.hosts.has(u.host);
+}
+
+/* ------------------------------------------------- catalogue et affiches */
+
+// Jamais vers le réseau de la maison (box, Proxmox…) : seulement des adresses publiques.
+const PRIVATE = new net.BlockList();
+for (const [a, n] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4]])
+  PRIVATE.addSubnet(a, n, "ipv4");
+for (const [a, n] of [["::", 96], ["::ffff:0:0", 96], ["64:ff9b::", 96], ["2002::", 16], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]]) PRIVATE.addSubnet(a, n, "ipv6");
+const isPrivate = (ip) => !ALLOW_PRIVATE && PRIVATE.check(ip, net.isIPv6(ip) ? "ipv6" : "ipv4");
+
+/** Résolution DNS vérifiée au moment même de la connexion. */
+function publicLookup(host, opts, cb) {
+  dns.lookup(host, { ...opts, all: true }, (e, list) => {
+    if (e) return cb(e);
+    if (!list.length || list.some((x) => isPrivate(x.address))) return cb(new Error("adresse non autorisée"));
+    opts.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
+  });
+}
+
+function open(url, headers, redirects = 3) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^\[|\]$/g, "");
+    if (!/^https?:$/.test(u.protocol) || (net.isIP(host) && isPrivate(host))) return reject(new Error("adresse non autorisée"));
+    const req = (u.protocol === "https:" ? https : http).get(u, { headers: { "User-Agent": UA, ...headers }, lookup: publicLookup, timeout: 30_000 }, (up) => {
+      if ([301, 302, 303, 307, 308].includes(up.statusCode) && up.headers.location) {
+        up.resume();
+        if (!redirects) return reject(new Error("trop de redirections"));
+        let next;
+        try {
+          next = new URL(up.headers.location, u).href;
+        } catch {
+          return reject(new Error("redirection invalide"));
+        }
+        return open(next, headers, redirects - 1).then(resolve, reject);
+      }
+      resolve(up);
+    });
+    req.on("timeout", () => req.destroy(new Error("délai dépassé")));
+    req.on("error", reject);
+  });
+}
+
+/** Réponse du serveur IPTV (catalogue, fiches, guide, M3U), compressée : l'envoi depuis la maison est lent. */
+async function relayFetch(req, res, url) {
+  const up = await open(url, { "Accept-Encoding": "gzip" });
+  const gz = up.headers["content-encoding"] === "gzip";
+  const accepts = /\bgzip\b/.test(req.headers["accept-encoding"] || "");
+  const steps = gz === accepts ? [] : [gz ? zlib.createGunzip() : zlib.createGzip({ level: 5 })];
+  res.writeHead(up.statusCode, {
+    "Content-Type": up.headers["content-type"] || "application/octet-stream",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+    ...(accepts ? { "Content-Encoding": "gzip" } : {}),
+  });
+  pipeline(up, ...steps, res, () => up.destroy());
+}
+
+// Une balise <img> n'envoie pas d'en-tête : l'accès aux affiches passe par une clé signée, valable 1 à 2 semaines.
+// Stable d'une page à l'autre, pour que le navigateur garde les affiches en cache.
+const WEEK = 7 * 86_400_000;
+const SECRET = (() => {
+  const file = process.env.SECRET_FILE || "/data/secret";
+  try {
+    if (!fs.existsSync(file)) fs.writeFileSync(file, crypto.randomBytes(32).toString("hex"), { mode: 0o600 });
+    const s = fs.readFileSync(file, "utf8").trim();
+    if (s.length >= 32) return s;
+  } catch {
+    /* pas de volume : clé valable jusqu'au prochain redémarrage */
+  }
+  return crypto.randomBytes(32).toString("hex");
+})();
+const sign = (exp) => crypto.createHmac("sha256", SECRET).update(`img:${exp}`).digest("hex").slice(0, 32);
+const imageKey = () => {
+  const exp = (Math.floor(Date.now() / WEEK) + 2) * WEEK;
+  return `${exp}.${sign(exp)}`;
+};
+function validImageKey(k) {
+  const [exp, mac] = String(k || "").split(".");
+  if (!(Number(exp) > Date.now()) || mac?.length !== 32) return false;
+  return crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(sign(exp)));
+}
+
+const MAX_IMAGE = 10_000_000;
+async function relayImage(res, url) {
+  const up = await open(url, {});
+  const type = (up.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+  if (up.statusCode !== 200 || !/^image\/(jpeg|jpg|png|webp|gif|avif|bmp|x-icon)$/.test(type) || Number(up.headers["content-length"] || 0) > MAX_IMAGE) {
+    up.destroy();
+    return json(res, 404, { error: "image indisponible" });
+  }
+  let size = 0;
+  up.on("data", (c) => (size += c.length) > MAX_IMAGE && up.destroy(new Error("trop grand")));
+  res.writeHead(200, { "Content-Type": type, "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=604800, immutable" });
+  pipeline(up, res, () => up.destroy());
 }
 
 /* -------------------------------------------------------------------- probe */
@@ -356,7 +461,7 @@ function spawnFfmpeg(session) {
 
 const server = http.createServer(async (req, res) => {
   cors(req, res);
-  if (req.url !== "/health" && req.method !== "OPTIONS" && !req.url.includes("/subs")) {
+  if (req.url !== "/health" && req.method !== "OPTIONS" && !req.url.includes("/subs") && !req.url.startsWith("/img?")) {
     const t0 = Date.now();
     res.on("close", () =>
       console.log(`[diag] ${req.method} ${req.url.replace(/\/s\/([a-f0-9]{6})[a-f0-9]+/, "/s/$1")} -> ${res.statusCode} ${Date.now() - t0}ms ua=${(req.headers["user-agent"] || "").slice(0, 70)}`),
@@ -434,10 +539,40 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/img" && req.method === "GET") {
+      if (!validImageKey(url.searchParams.get("k"))) return json(res, 403, { error: "clé expirée" });
+      return await relayImage(res, url.searchParams.get("u")).catch(() => !res.headersSent && json(res, 404, { error: "image indisponible" }));
+    }
+
     if (req.method !== "POST") return json(res, 404, { error: "not found" });
-    const auth = await authenticate(req);
+    let auth = await authenticate(req);
     if (!auth) return json(res, 401, { error: "non connecté" });
     const body = await readBody(req);
+    if (url.pathname === "/imgkey") return json(res, 200, { key: imageKey() });
+    if (url.pathname !== "/stop" && !allowedUrl(auth, body.url)) {
+      // Playlist ajoutée il y a moins de 5 minutes : on relit la liste avant de refuser.
+      authCache.delete((req.headers.authorization || "").replace(/^Bearer\s+/i, ""));
+      auth = (await authenticate(req)) || auth;
+    }
+    if (url.pathname === "/fetch") {
+      // « Tester la connexion » a lieu avant l'enregistrement de la playlist : player_api.php est accepté partout.
+      let path = "";
+      try {
+        path = new URL(body.url).pathname;
+      } catch {
+        /* refusé ci-dessous */
+      }
+      if (!allowedUrl(auth, body.url) && !path.endsWith("/player_api.php")) return json(res, 403, { error: "hôte non autorisé (pas dans tes playlists)" });
+      return await relayFetch(req, res, body.url).catch((e) => {
+        console.log(`[diag] fetch KO: ${e.code || e.message}`); // jamais l'URL : elle contient les identifiants IPTV
+        if (!res.headersSent) json(res, 502, { error: "serveur IPTV injoignable" });
+      });
+    }
+    if (url.pathname === "/stop") {
+      const id = byUser.get(auth.userId);
+      if (id) await stopSession(id);
+      return json(res, 200, { ok: true });
+    }
     if (!allowedUrl(auth, body.url)) return json(res, 403, { error: "hôte non autorisé (pas dans tes playlists)" });
 
     if (url.pathname === "/probe") {
@@ -468,11 +603,6 @@ const server = http.createServer(async (req, res) => {
         console.log(`[diag] session ${s.id.slice(0, 6)} seek ${start}s -> ${z === null ? "?" : z.toFixed(2)}s`);
       }
       return json(res, 200, { id: s.id, offset: s.offset });
-    }
-    if (url.pathname === "/stop") {
-      const id = byUser.get(auth.userId);
-      if (id) await stopSession(id);
-      return json(res, 200, { ok: true });
     }
     return json(res, 404, { error: "not found" });
   } catch (e) {

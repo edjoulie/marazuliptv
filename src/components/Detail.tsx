@@ -3,6 +3,7 @@ import type { Catalog, Item, Playlist } from "../lib/types";
 import { loadMovieInfo, loadSeriesEpisodes, type RichInfo } from "../lib/xtream";
 import { findHistory, isFinished, subscribe } from "../lib/library";
 import { itemLang, parseTitle } from "../lib/titles";
+import { imageSrc } from "../lib/relay";
 import { tmdbTitle, type TmdbDetails } from "../lib/tmdb";
 import { CastStrip, matchTitles, TmdbCredit } from "./People";
 import Card from "./Card";
@@ -121,7 +122,7 @@ export default function Detail({ playlist, item, catalog, hidden, onClose, onBac
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <button className="close" onClick={onClose} aria-label="Fermer">✕</button>
         {onBack && <button className="ghost small modal-back" onClick={onBack}>‹ Retour</button>}
-        <div className="modal-hero" style={bg ? { backgroundImage: `url("${bg}")` } : undefined}>
+        <div className="modal-hero" style={bg ? { backgroundImage: `url("${imageSrc(bg)}")` } : undefined}>
           <div className="hero-shade">
             <h2>{item.name}</h2>
             {meta && <p className="meta">{meta}</p>}

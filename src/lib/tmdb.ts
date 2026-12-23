@@ -48,5 +48,7 @@ function call<T>(body: Record<string, unknown>): Promise<T | null> {
   return cache.get(key) as Promise<T | null>;
 }
 
-export const tmdbTitle = (q: { type: "movie" | "tv"; id?: number; title: string; year?: number }) => call<TmdbDetails>({ action: "title", ...q });
-export const tmdbPerson = (id: number) => call<TmdbPerson>({ action: "person", id });
+/* Toute réponse inattendue est traitée comme « rien trouvé » : la fiche ne doit jamais planter pour ça. */
+export const tmdbTitle = (q: { type: "movie" | "tv"; id?: number; title: string; year?: number }) =>
+  call<TmdbDetails>({ action: "title", ...q }).then((d) => (Array.isArray(d?.cast) && Array.isArray(d.related) ? d : null));
+export const tmdbPerson = (id: number) => call<TmdbPerson>({ action: "person", id }).then((p) => (Array.isArray(p?.credits) ? p : null));

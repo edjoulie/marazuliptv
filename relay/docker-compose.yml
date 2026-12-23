@@ -9,4 +9,26 @@ services:
       PORT: ${RELAY_PORT:-80}
       SUPABASE_URL: https://zbauemaunmsrfugbcoud.supabase.co
       SUPABASE_ANON_KEY: sb_publishable_xkZ_NFjZQvqMygHs0XnozQ_S5SJW3v-
-      ALLOWED_ORIGINS: http://tv.lhib.io
+      ALLOWED_ORIGINS: http://tv.lhib.io,https://tv.lhib.io
+    volumes:
+      - relay_data:/data
+
+  # HTTPS devant le relais : certificat Let's Encrypt obtenu et renouvelé tout seul.
+  # Box : rediriger le port externe 443 vers HTTPS_PORT (8443) de cette machine.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN:-relay.lhib.io}
+      RELAY_PORT: ${RELAY_PORT:-80}
+      HTTPS_PORT: ${HTTPS_PORT:-8443}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  relay_data:
+  caddy_data:
+  caddy_config:

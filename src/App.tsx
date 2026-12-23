@@ -45,18 +45,6 @@ export default function App() {
       </div>
     );
 
-  if (location.protocol === "https:" && location.hostname !== "localhost")
-    return (
-      <div className="center-msg">
-        <h1 className="logo">marazul<span>iptv</span></h1>
-        <p>
-          Le site est ouvert en HTTPS : le navigateur bloquera les flux HTTP de ton fournisseur.
-          <br />
-          Ouvre plutôt <a href={`http://${location.host}${location.pathname}`}>la version HTTP</a>.
-        </p>
-      </div>
-    );
-
   if (session === undefined) return <div className="center-msg">Chargement…</div>;
   if (settingPassword && (session || authLink.token)) return <SetPassword email={session?.user.email} onDone={() => setSettingPassword(false)} />;
   if (!session) return <Login />;

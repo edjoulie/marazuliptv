@@ -1,3 +1,4 @@
+import { iptvFetch, needsRelay } from "./relay";
 import type { Catalog, Category, Episode, Item, Playlist } from "./types";
 
 export class CorsError extends Error {
@@ -27,8 +28,9 @@ async function api<T>(p: Playlist, action?: string, extra: Record<string, string
   const url = `${server}/player_api.php?username=${u}&password=${pw}${qs.toString() ? `&${qs}` : ""}`;
   let res: Response;
   try {
-    res = await fetch(url, { referrerPolicy: "no-referrer" });
-  } catch {
+    res = await iptvFetch(url);
+  } catch (e) {
+    if (needsRelay(url)) throw e;
     throw new CorsError(server);
   }
   if (!res.ok) throw new Error(`Erreur serveur IPTV (${res.status})`);

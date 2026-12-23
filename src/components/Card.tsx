@@ -1,4 +1,5 @@
 import type { Item } from "../lib/types";
+import { imageSrc } from "../lib/relay";
 
 export interface CardProps {
   item: Item;
@@ -37,7 +38,7 @@ export default function Card({ item: it, onOpen, onRemove, removeLabel = "Retire
         </button>
       )}
       {it.image ? (
-        <img src={it.image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={(e) => ((e.target as HTMLImageElement).style.display = "none")} />
+        <img src={imageSrc(it.image)} alt="" loading="lazy" referrerPolicy="no-referrer" onError={(e) => ((e.target as HTMLImageElement).style.display = "none")} />
       ) : null}
       <span className="card-title">
         {cap && <em>{cap}</em>}

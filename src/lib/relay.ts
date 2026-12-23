@@ -1,6 +1,10 @@
 import { supabase } from "./supabase";
 
-export const RELAY_URL = (import.meta.env.VITE_RELAY_URL as string | undefined)?.replace(/\/+$/, "") || "";
+/** Page en https:// : le navigateur bloque tout ce qui est en http://. Catalogue et affiches passent alors par le relais. */
+const SECURE = typeof location !== "undefined" && location.protocol === "https:";
+
+const configured = (import.meta.env.VITE_RELAY_URL as string | undefined)?.replace(/\/+$/, "") || "";
+export const RELAY_URL = SECURE ? configured.replace(/^http:/, "https:") : configured;
 
 export interface RelayTrack {
   index: number;
@@ -26,19 +30,22 @@ export interface Cue {
   text: string;
 }
 
-async function call<T>(path: string, body: unknown): Promise<T> {
+async function post(path: string, body: unknown): Promise<Response> {
   const { data } = await supabase.auth.getSession();
   const token = data.session?.access_token;
-  let res: Response;
   try {
-    res = await fetch(`${RELAY_URL}${path}`, {
+    return await fetch(`${RELAY_URL}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify(body),
     });
   } catch {
-    throw new Error("Relais injoignable");
+    throw new Error("Relais injoignable : la machine à la maison est peut-être éteinte ou hors ligne.");
   }
+}
+
+async function call<T>(path: string, body: unknown): Promise<T> {
+  const res = await post(path, body);
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(json.error || `Relais : erreur ${res.status}`);
   return json as T;
@@ -57,4 +64,26 @@ export async function relaySubs(id: string, since: number): Promise<{ cues: Cue[
   const r = await fetch(`${RELAY_URL}/s/${id}/subs?since=${since}`);
   if (!r.ok) return { cues: [], next: since, done: true };
   return r.json();
+}
+
+/* ------------------------------------------------------------------ page en https:// */
+
+/** Requête vers le serveur IPTV : directe si possible, sinon par le relais. */
+export const iptvFetch = (url: string): Promise<Response> =>
+  SECURE && url.startsWith("http:") ? post("/fetch", { url }) : fetch(url, { referrerPolicy: "no-referrer" });
+
+export const needsRelay = (url: string) => SECURE && url.startsWith("http:");
+
+let imageKey = "";
+/** À appeler avant d'afficher des affiches ; sans effet sur une page http://. */
+export async function prepareImages(): Promise<void> {
+  if (!SECURE || imageKey) return;
+  imageKey = (await call<{ key: string }>("/imgkey", {}).catch(() => ({ key: "" }))).key;
+}
+
+/** Adresse affichable d'une image. Ne jamais enregistrer le résultat : la clé expire. */
+export function imageSrc(url: string): string {
+  if (!needsRelay(url)) return url;
+  if (url.startsWith("http://image.tmdb.org/")) return url.replace("http:", "https:");
+  return imageKey ? `${RELAY_URL}/img?k=${imageKey}&u=${encodeURIComponent(url)}` : url;
 }

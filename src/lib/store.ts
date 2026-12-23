@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { parseM3U } from "./m3u";
+import { iptvFetch, needsRelay, prepareImages } from "./relay";
 import { loadXtreamCatalog, CorsError } from "./xtream";
 import type { Catalog, Playlist, TrackPrefs } from "./types";
 
@@ -37,12 +38,14 @@ const cache = new Map<string, Promise<Catalog>>();
 export function loadCatalog(p: Playlist, force = false): Promise<Catalog> {
   if (!force && cache.has(p.id)) return cache.get(p.id)!;
   const job = (async () => {
+    await prepareImages();
     if (p.kind === "xtream") return loadXtreamCatalog(p);
     if (!p.m3u_url) throw new Error("URL M3U manquante");
     let res: Response;
     try {
-      res = await fetch(p.m3u_url, { referrerPolicy: "no-referrer" });
-    } catch {
+      res = await iptvFetch(p.m3u_url);
+    } catch (e) {
+      if (needsRelay(p.m3u_url)) throw e;
       throw new CorsError(new URL(p.m3u_url).host);
     }
     if (!res.ok) throw new Error(`Erreur au téléchargement de la playlist (${res.status})`);

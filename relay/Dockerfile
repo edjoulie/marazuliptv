@@ -4,6 +4,7 @@ WORKDIR /app
 COPY server.mjs .
 # Lisible par l'utilisateur node quels que soient les droits du fichier sur la machine hôte
 RUN chmod 644 /app/server.mjs
+RUN mkdir -p /data && chown node:node /data
 USER node
 EXPOSE 8080
 CMD ["node", "server.mjs"]

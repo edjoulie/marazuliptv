@@ -1,0 +1,19 @@
+{
+	admin off
+	https_port {$HTTPS_PORT}
+	# Le port 80 reste au relais : ni redirection, ni validation du certificat par HTTP.
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://{$RELAY_DOMAIN} {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	# Ne pas mettre « flush_interval -1 » : Caddy ne préviendrait plus le relais quand le lecteur se ferme.
+	reverse_proxy 127.0.0.1:{$RELAY_PORT}
+}
