@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Catalog, Item, Playlist } from "../lib/types";
 import { findHistory, getHistory } from "../lib/library";
-import { findInCatalog, parseTitle } from "../lib/titles";
+import { findInCatalog, norm, parseTitle } from "../lib/titles";
 import { tmdbIdeas, tmdbImage, tmdbSuggest, type IdeaQuery, type Origin, type Suggestion, type TmdbTitle } from "../lib/tmdb";
 import { TmdbCredit } from "../components/People";
 import Card from "../components/Card";
@@ -121,10 +121,23 @@ function Chips<T extends string | number>({ options, on, pick }: { options: [T, 
   );
 }
 
+/** Suggestion, avec son type si elle vient de l'autre catégorie (une série quand on cherche un film, ou l'inverse). */
+type Found = Suggestion & { other?: Media };
+
+/** Films et séries ensemble : le titre exact d'abord, puis la catégorie choisie. */
+async function suggestions(kind: Media | "person", q: string): Promise<Found[]> {
+  if (kind === "person") return tmdbSuggest(kind, q);
+  const other: Media = kind === "tv" ? "movie" : "tv";
+  const [mine, theirs] = await Promise.all([tmdbSuggest(kind, q), tmdbSuggest(other, q).catch(() => [])]);
+  const all: Found[] = [...mine.slice(0, 5), ...theirs.slice(0, 3).map((x) => ({ ...x, other }))];
+  const exact = (x: Found) => (norm(x.name) === norm(q) ? 0 : 1);
+  return all.sort((a, b) => exact(a) - exact(b));
+}
+
 /** Champ de recherche TMDB : trois choix au plus, affichés en pastilles. */
-function Picker({ kind, id, label, placeholder, value, onChange }: { kind: Media | "person"; id: string; label: string; placeholder: string; value: Suggestion[]; onChange: (v: Suggestion[]) => void }) {
+function Picker({ kind, id, label, placeholder, value, onChange, onOther }: { kind: Media | "person"; id: string; label: string; placeholder: string; value: Suggestion[]; onChange: (v: Suggestion[]) => void; onOther?: (s: Suggestion, type: Media) => void }) {
   const [q, setQ] = useState("");
-  const [found, setFound] = useState<Suggestion[] | null>(null);
+  const [found, setFound] = useState<Found[] | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -132,14 +145,15 @@ function Picker({ kind, id, label, placeholder, value, onChange }: { kind: Media
     setFailed(false);
     if (q.trim().length < 2) return;
     let live = true;
-    const t = window.setTimeout(() => tmdbSuggest(kind, q.trim()).then((r) => live && setFound(r), () => live && setFailed(true)), 300);
+    const t = window.setTimeout(() => suggestions(kind, q.trim()).then((r) => live && setFound(r), () => live && setFailed(true)), 300);
     return () => {
       live = false;
       window.clearTimeout(t);
     };
   }, [q, kind]);
 
-  const add = (s: Suggestion) => {
+  const add = ({ other, ...s }: Found) => {
+    if (other) return onOther?.(s, other);
     if (!value.some((v) => v.id === s.id)) onChange([...value, s]);
     setQ("");
   };
@@ -173,12 +187,12 @@ function Picker({ kind, id, label, placeholder, value, onChange }: { kind: Media
       {found && (
         <ul className="suggest">
           {found.map((s) => (
-            <li key={s.id}>
+            <li key={`${s.other ?? ""}${s.id}`}>
               <button type="button" onClick={() => add(s)}>
                 {s.image ? <img src={tmdbImage(s.image)} alt="" referrerPolicy="no-referrer" /> : <span />}
                 <span>
                   {s.name}
-                  {s.detail && <small>{s.detail}</small>}
+                  {(s.detail || kind !== "person") && <small>{[kind !== "person" && ((s.other ?? kind) === "tv" ? "Série" : "Film"), s.detail].filter(Boolean).join(" · ")}</small>}
                 </span>
               </button>
             </li>
@@ -223,12 +237,13 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
   const started = useMemo(() => new Set(getHistory(playlist.id).map((h) => h.extra?.seriesId)), [playlist.id, results]); // eslint-disable-line react-hooks/exhaustive-deps
   const seenBefore = (it: Item) => (it.section === "series" ? started.has(it.id) : !!findHistory(playlist.id, it.key));
 
-  const setType = (type: Media) => {
+  /** Change de catégorie ; `keep` : titre choisi dans l'autre catégorie, à garder. */
+  const setType = (type: Media, keep: Partial<Criteria> = {}) => {
     if (type === c.type) return;
     run.current++;
     setBusy(false);
     setResults(null);
-    set({ type, genres: [], genres2: [], like: [], like2: [], maxRuntime: 0 });
+    set({ type, genres: [], genres2: [], like: [], like2: [], maxRuntime: 0, ...keep });
   };
   const mood = (m: Partial<Criteria>) => {
     const next: Criteria = { ...EMPTY, type: c.type, origins: c.origins, hideSeen: c.hideSeen, ...m };
@@ -363,6 +378,7 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
                 placeholder={c.type === "tv" ? "Une série que tu as aimée" : "Un film que tu as aimé"}
                 value={c[like]}
                 onChange={(v) => set({ [like]: v })}
+                onOther={(v, type) => setType(type, { [like]: [v] })}
               />
             </div>
           );
