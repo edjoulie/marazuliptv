@@ -339,3 +339,24 @@ ul.welcome { padding-left: 1.2rem; }
 .request { display: flex; justify-content: space-between; align-items: center; gap: 0.8rem; flex-wrap: wrap; padding: 0.8rem; background: #2a2a2a; border-radius: 6px; }
 .request > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .request small { display: block; color: var(--muted); }
+
+/* que regarder ? */
+.chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.chips button { background: #333; border: 0; border-radius: 99px; padding: 0.5rem 0.95rem; font-size: 0.92rem; }
+.chips button.on { background: #fff; color: #000; font-weight: 700; }
+.ideas .pl-form { max-width: 760px; }
+.ideas .pl-form .hint { margin: 0; }
+.ideas .pl-form h3, .picker label { font-size: 1rem; font-weight: 700; color: var(--fg); }
+.picker { display: grid; gap: 0.5rem; position: relative; }
+.suggest { list-style: none; margin: 0; padding: 0.3rem; background: #2a2a2a; border-radius: var(--radius); }
+.suggest .hint { padding: 0.5rem; }
+.suggest button { display: flex; gap: 0.7rem; align-items: center; width: 100%; text-align: left; background: none; border: 0; padding: 0.4rem; border-radius: 4px; }
+.suggest button:hover, .suggest button:focus-visible { background: #3a3a3a; }
+.suggest img, .suggest button > span:first-child { width: 34px; height: 50px; object-fit: cover; border-radius: 3px; background: #444; flex: 0 0 auto; }
+.suggest small { display: block; color: var(--muted); }
+.ideas details summary { cursor: pointer; color: var(--muted); }
+.ideas .pl-form details h3 { margin: 1rem 0 0.5rem; }
+.ideas .pl-form details .pw-show { margin-top: 1rem; }
+.ideas-results { scroll-margin-top: 5rem; padding: 1.2rem 0; display: grid; gap: 1rem; justify-items: start; }
+.ideas-results > * { margin: 0; max-width: 100%; }
+.ideas-results .cat-grid, .ideas-results .more { width: 100%; }

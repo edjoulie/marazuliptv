@@ -27,6 +27,7 @@ import Detail from "../components/Detail";
 import Person from "../components/People";
 import Categories from "../components/Categories";
 import { ListManager, ListPicker } from "../components/Lists";
+import Ideas from "./Ideas";
 import Player, { type PlayRequest } from "../components/Player";
 
 const TABS: { id: Section; label: string }[] = [
@@ -43,6 +44,7 @@ const SECTION_LABEL: Record<Section, string> = { movie: "Films", series: "Série
 
 /** La catégorie ouverte est dans l'adresse : le bouton « précédent » et le rechargement fonctionnent. */
 const catHash = (playlistId: string, catId: string) => `#/cat/${playlistId}/${encodeURIComponent(catId)}`;
+const IDEAS_HASH = "#/idees";
 const onHash = (fn: () => void) => {
   window.addEventListener("hashchange", fn);
   return () => window.removeEventListener("hashchange", fn);
@@ -117,29 +119,32 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
   /* Page catégorie. L'accueil reste monté mais caché, pour retrouver sa position au retour. */
   const hash = useSyncExternalStore(onHash, () => window.location.hash);
   const category = useMemo(() => catalog?.categories.find((c) => catHash(playlist.id, c.id) === hash) ?? null, [catalog, hash, playlist.id]);
+  const ideas = hash === IDEAS_HASH;
   const categoryItems = useMemo(() => (category ? catalog!.items.filter((i) => i.categoryId === category.id) : []), [catalog, category]);
   const homeScroll = useRef(0);
   const cameFromHome = useRef(false);
 
   useLayoutEffect(() => {
     if (category) setTab(category.section);
-    else cameFromHome.current = false;
+    if (!category && !ideas) cameFromHome.current = false;
     setSelected(null);
-    window.scrollTo(0, category ? 0 : homeScroll.current);
-  }, [category]);
+    window.scrollTo(0, category || ideas ? 0 : homeScroll.current);
+  }, [category, ideas]);
 
-  const openCategory = (id: string) => {
-    homeScroll.current = window.scrollY;
+  /** Ouvre une page (catégorie, idées) par-dessus l'accueil. */
+  const openPage = (hash: string) => {
+    if (!category && !ideas) homeScroll.current = window.scrollY;
     cameFromHome.current = true;
-    window.location.hash = catHash(playlist.id, id);
+    window.location.hash = hash;
   };
-  const leaveCategory = () => {
+  const openCategory = (id: string) => openPage(catHash(playlist.id, id));
+  const leavePage = () => {
     if (cameFromHome.current) window.history.back();
     else window.location.hash = "";
   };
-  /** Onglet ou recherche : on quitte la catégorie, en haut de l'accueil. */
+  /** Onglet ou recherche : on quitte la page ouverte, en haut de l'accueil. */
   const goHome = () => {
-    if (!category) return;
+    if (!category && !ideas) return;
     homeScroll.current = 0;
     window.location.hash = "";
   };
@@ -287,10 +292,11 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
 
       <nav className="tabs">
         {TABS.map((t) => (
-          <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => { goHome(); setTab(t.id); }}>
+          <button key={t.id} className={tab === t.id && !ideas ? "on" : ""} onClick={() => { goHome(); setTab(t.id); }}>
             {t.label}
           </button>
         ))}
+        <button className={ideas ? "on" : ""} onClick={() => ideas || openPage(IDEAS_HASH)}>Que regarder ?</button>
         <button className="ghost small" onClick={() => setManaging(true)} title="Masquer ou épingler des catégories">
           Catégories
         </button>
@@ -301,10 +307,12 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
       </nav>
 
       {category && (
-        <CategoryGrid key={category.id} title={category.name} items={categoryItems} onOpen={open} onBack={leaveCategory} />
+        <CategoryGrid key={category.id} title={category.name} items={categoryItems} onOpen={open} onBack={leavePage} />
       )}
 
-      <div hidden={!!category}>
+      {ideas && <Ideas playlist={playlist} catalog={catalog} hidden={prefs.hidden} onOpen={open} onBack={leavePage} />}
+
+      <div hidden={!!category || ideas}>
         {hero && (
           <section className="hero" style={{ backgroundImage: `url("${imageSrc(hero.image!)}")` }}>
             <div className="hero-shade">
