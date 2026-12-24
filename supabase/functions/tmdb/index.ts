@@ -26,7 +26,12 @@ async function tmdb(path: string, params: Record<string, string> = {}): Promise<
   const key = Deno.env.get("TMDB_KEY")!.trim();
   const v4 = key.startsWith("ey");
   const qs = new URLSearchParams({ language: "fr-FR", ...params, ...(v4 ? {} : { api_key: key }) });
-  const r = await fetch(`https://api.themoviedb.org/3${path}?${qs}`, { headers: v4 ? { Authorization: `Bearer ${key}` } : {} });
+  const ask = () => fetch(`https://api.themoviedb.org/3${path}?${qs}`, { headers: v4 ? { Authorization: `Bearer ${key}` } : {} });
+  let r = await ask();
+  if (r.status === 429) {
+    await new Promise((ok) => setTimeout(ok, 1200)); // trop de demandes à la fois : une seconde chance
+    r = await ask();
+  }
   if (!r.ok) throw new TmdbError(r.status);
   return r.json();
 }
@@ -143,16 +148,61 @@ interface Criteria {
   sort: "popular" | "best" | "gems";
 }
 
-/** Film ou série aimé : ses recommandations et ses deux genres principaux. */
-async function reference(type: Media, id: number) {
+const DRAMA = 18;
+/** Genres qui changent la nature d'un titre : on ne propose pas un dessin animé ou une comédie à qui cite un thriller. */
+const SHAPE = [16, 35, 10751, 10762, ...SKIP.tv];
+/** Mots-clés qui ne disent rien du sujet. */
+const VAGUE = /credits?stinger|^woman director$|^based on |^(sequel|prequel|remake|reboot|spin off|miniseries|independent film|short film)$/i;
+
+interface Reference {
+  /** Genres parlants, deux au plus : « Drame » ne compte que s'il est seul. */
+  genres: number[];
+  themes: number[];
+  shape: number[]; // genres à écarter
+  /** Titres proches, du plus ressemblant au moins ressemblant. */
+  related: any[];
+}
+
+/**
+ * Titre aimé : ce qui lui ressemble, d'après ses thèmes TMDB (« terrorism », « undercover agent »…).
+ * `count` : nombre de titres cités, pour partager les appels ; `welcome` : genres demandés, à ne pas écarter.
+ * Un thème rare pèse plus qu'un thème courant ; genres communs et recommandations de TMDB départagent.
+ */
+async function reference(type: Media, id: number, count: number, welcome: number[]): Promise<Reference> {
+  const none = () => ({ results: [] });
   const [d, p2] = await Promise.all([
-    tmdb(`/${type}/${id}`, { append_to_response: "recommendations,similar" }),
-    tmdb(`/${type}/${id}/recommendations`, { page: "2" }).catch(() => ({ results: [] })),
+    tmdb(`/${type}/${id}`, { append_to_response: "recommendations,keywords" }),
+    tmdb(`/${type}/${id}/recommendations`, { page: "2" }).catch(none),
   ]);
-  return {
-    genres: (d.genres ?? []).slice(0, 2).map((g: any) => g.id as number) as number[],
-    related: merge([[...(d.recommendations?.results ?? []), ...(p2.results ?? []), ...(d.similar?.results ?? [])]]),
-  };
+  const all: number[] = (d.genres ?? []).map((g: any) => g.id);
+  const telling = all.filter((g) => g !== DRAMA);
+  const shape = SHAPE.filter((g) => !all.includes(g) && !welcome.includes(g));
+  const themes: number[] = (d.keywords?.keywords ?? d.keywords?.results ?? []).filter((k: any) => !VAGUE.test(k.name)).map((k: any) => k.id).slice(0, Math.floor(18 / count));
+
+  const lists = await Promise.all(
+    themes.map((k) => tmdb(`/discover/${type}`, { include_adult: "false", sort_by: "popularity.desc", with_keywords: String(k), "vote_count.gte": "10", ...(shape.length ? { without_genres: shape.join(",") } : {}) }).catch(none)),
+  );
+  const weight = new Map(themes.map((k, i) => [k, Math.min(2.5, Math.max(0.5, 4 - Math.log10((lists[i].total_results ?? 0) + 1)))]));
+  const recommended = [...(d.recommendations?.results ?? []), ...(p2.results ?? [])];
+  const advised = new Set(recommended.map((m: any) => m.id));
+
+  const pool = merge([...lists.map((l) => l.results ?? []), recommended]).filter((m) => m.id !== id && !hasGenre(m, shape) && (!all.includes(16) || hasGenre(m, [16])));
+  const common = (m: any) => (all.length ? all.filter((g) => (m.genre_ids ?? []).includes(g)).length / all.length : 0);
+  const score = (m: any, shared: number[]) => shared.reduce((n, k) => n + weight.get(k)!, 0) + 3 * common(m) + (advised.has(m.id) ? 1.5 : 0) + Math.min(1, Math.log10((m.vote_count ?? 0) + 1) / 4);
+  const first = pool
+    .map((m) => ({ m, n: score(m, themes.filter((_, i) => (lists[i].results ?? []).some((x: any) => x.id === m.id))) }))
+    .sort((x, y) => y.n - x.n)
+    .slice(0, Math.floor(36 / count));
+  // Les listes ne montrent que les titres les plus populaires de chaque thème : on relit les thèmes exacts des meilleurs.
+  const exact = await Promise.all(
+    first.map(async ({ m }) => {
+      const k = await tmdb(`/${type}/${m.id}/keywords`).catch(() => ({}));
+      const theirs = new Set((k.keywords ?? k.results ?? []).map((x: any) => x.id));
+      const shared = themes.filter((x) => theirs.has(x));
+      return { m, n: score(m, shared), ok: !themes.length || shared.length >= 2 || (common(m) >= 0.5 && (shared.length > 0 || advised.has(m.id))) };
+    }),
+  );
+  return { genres: (telling.length ? telling : all).slice(0, 2), themes, shape, related: exact.filter((x) => x.ok).sort((x, y) => y.n - x.n).map((x) => x.m) };
 }
 
 /** Note, époque, pays et succès, d'après les informations présentes dans les listes. */
@@ -183,7 +233,7 @@ async function checkDetails(c: Criteria, list: any[]): Promise<any[]> {
 }
 
 /** Recherche par critères. Chaque style est un filtre de genres TMDB (« 35|53 » : l'un ou l'autre ; « 35,53 » : les deux). */
-async function discover(c: Criteria, styles: string[], people: number[], page: number) {
+async function discover(c: Criteria, styles: string[], people: number[], page: number, themes: number[] = [], avoid: number[] = []) {
   const tv = c.type === "tv";
   const today = new Date().toISOString().slice(0, 10);
   const date = tv ? "first_air_date" : "primary_release_date";
@@ -202,7 +252,8 @@ async function discover(c: Criteria, styles: string[], people: number[], page: n
   if (c.maxRuntime) params["with_runtime.lte"] = String(c.maxRuntime);
   if (people.length) params.with_people = people.join("|");
   const asked = new Set(styles.flatMap((s) => s.split(/[|,]/)).map(Number));
-  const skip = SKIP[c.type].filter((g) => !asked.has(g));
+  const skip = [...new Set([...SKIP[c.type], ...avoid])].filter((g) => !asked.has(g));
+  if (themes.length) params.with_keywords = themes.join("|");
   if (skip.length) params.without_genres = skip.join(",");
 
   const countries = c.origins.length ? c.origins.flatMap((o) => COUNTRIES[o]) : [""];
@@ -237,7 +288,7 @@ async function creditsOf(type: Media, people: number[]): Promise<any[]> {
 }
 
 async function solo(c: Criteria, t: Taste, people: number[], page: number) {
-  const refs = await Promise.all(t.like.map((id) => reference(c.type, id)));
+  const refs = await Promise.all(t.like.map((id) => reference(c.type, id, t.like.length, t.genres)));
   const credits = people.length && (t.like.length || c.type === "tv") ? await creditsOf(c.type, people) : [];
   const theirs = new Set(credits.map((m) => m.id));
 
@@ -257,16 +308,22 @@ async function solo(c: Criteria, t: Taste, people: number[], page: number) {
     const list = credits.filter((m) => (!t.genres.length || hasGenre(m, t.genres)) && (t.genres.length || !hasGenre(m, SKIP.tv)) && fits(c, m));
     return { close, wide: page === 1 ? await checkDetails(c, ranked(c, list)) : [], more: false };
   }
-  const styles = t.genres.length ? [t.genres.join("|")] : [...new Set(refs.map((r) => r.genres.join(",")).filter(Boolean))];
-  const { found, more } = await discover(c, styles, people, page);
+  /* Ensuite, plus largement : les mêmes thèmes. Sans thème connu, les genres du titre cité. */
+  const themes = refs.flatMap((r) => r.themes);
+  const styles = t.genres.length ? [t.genres.join("|")] : [...new Set(refs.map((r) => r.genres.join(themes.length ? "|" : ",")).filter(Boolean))];
+  const avoid = refs.length ? refs[0].shape.filter((g) => refs.every((r) => r.shape.includes(g))) : [];
+  const { found, more } = await discover(c, styles, people, page, themes, avoid);
   return { close, wide: found, more };
 }
 
 /** À deux : seulement des titres qui ont de quoi plaire à chacun. */
 async function duo(c: Criteria, tastes: Taste[], page: number) {
+  const titles = tastes.reduce((n, t) => n + t.like.length, 0);
+  // Un compromis peut mêler les genres : comédies et films familiaux restent permis.
+  const welcome = [35, 10751, ...tastes.flatMap((t) => t.genres)];
   const sides = await Promise.all(
     tastes.map(async (t) => {
-      const refs = await Promise.all(t.like.map((id) => reference(c.type, id)));
+      const refs = await Promise.all(t.like.map((id) => reference(c.type, id, titles, welcome)));
       return { genres: t.genres.length ? t.genres : [...new Set(refs.flatMap((r) => r.genres))], refs: refs.map((r) => new Set(r.related.map((m) => m.id))), related: merge(refs.map((r) => r.related)) };
     }),
   );

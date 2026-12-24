@@ -398,7 +398,7 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
             )}
             {close.length > 0 && <h3>{results.duo ? "Les meilleurs compromis" : "Dans le même esprit"}</h3>}
             {close.length > 0 && grid(close)}
-            {wide.length > 0 && (close.length > 0 || results.duo) && <h3>{results.duo ? "Un peu des deux" : "Du même genre"}</h3>}
+            {wide.length > 0 && (close.length > 0 || results.duo) && <h3>{results.duo ? "Un peu des deux" : "Sur des thèmes proches"}</h3>}
             {wide.length > 0 && grid(wide)}
             {!results.ideas.length && <p>Rien dans ton abonnement ne correspond. Enlève un critère et réessaie.</p>}
             {results.more && (
