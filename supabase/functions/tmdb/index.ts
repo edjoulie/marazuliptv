@@ -1,5 +1,5 @@
 /**
- * Relais TMDB : acteurs avec photo, filmographies, recommandations et idées de films.
+ * Relais TMDB : acteurs avec photo, filmographies, recommandations, idées de films et de séries.
  * La clé reste côté serveur : Supabase > Edge Functions > Secrets > TMDB_KEY
  * (clé d'API v3 ou jeton de lecture v4). Réservé aux utilisateurs connectés.
  * À déployer sans vérification JWT de la passerelle : la session est contrôlée ici.
@@ -98,8 +98,9 @@ async function person(b: any) {
   return { id: p.id, name: p.name, photo: p.profile_path ?? null, bio: p.biography ?? "", born: p.birthday ?? null, died: p.deathday ?? null, place: p.place_of_birth ?? null, credits };
 }
 
-/* ---------------------------------------------------------------- idées de films (tous les critères sont facultatifs) */
+/* ---------------------------------------------------------------- idées de films et de séries (tous les critères sont facultatifs) */
 
+type Media = "movie" | "tv";
 /** Un pays par requête : TMDB ne documente pas le filtre sur plusieurs pays à la fois. */
 const COUNTRIES: Record<string, string[]> = {
   fr: ["FR"],
@@ -109,7 +110,14 @@ const COUNTRIES: Record<string, string[]> = {
 };
 const EUROPE = new Set([...COUNTRIES.eu, "NL", "CH", "AT", "PT", "FI", "IS", "GR", "CZ", "HU", "RO", "LU", "RS", "HR", "BG", "SK", "SI", "EE", "LV", "LT", "UA"]);
 const originOf = (c: string) => (c === "FR" ? "fr" : c === "US" ? "us" : EUROPE.has(c) ? "eu" : "world");
-const DOCUMENTARY = 99;
+/** Écartés sauf si on les demande : documentaires ; pour les séries, aussi journaux, téléréalité, feuilletons et talk-shows. */
+const SKIP: Record<Media, number[]> = { movie: [99], tv: [99, 10763, 10764, 10766, 10767] };
+const VOTES: Record<Media, { popular: number; best: number; gems: [number, number] }> = {
+  movie: { popular: 50, best: 300, gems: [80, 1500] },
+  tv: { popular: 20, best: 100, gems: [30, 400] },
+};
+const GEM_RATING: Record<Media, number> = { movie: 6.8, tv: 7.2 };
+const MAX_SEARCHES = 30;
 
 const ids = (v: unknown, max: number): number[] => (Array.isArray(v) ? [...new Set(v.map(Number))].filter((n) => Number.isInteger(n) && n > 0).slice(0, max) : []);
 const within = (v: unknown, min: number, max: number) => (Number(v) >= min && Number(v) <= max ? Number(v) : 0);
@@ -119,111 +127,201 @@ const merge = (lists: any[][]) => {
   for (let i = 0; i < Math.max(0, ...lists.map((l) => l.length)); i++) for (const l of lists) if (l[i] && !seen.has(l[i].id) && seen.add(l[i].id)) out.push(l[i]);
   return out;
 };
+const yearOf = (m: any) => Number((m.release_date ?? m.first_air_date ?? "").slice(0, 4));
 
-async function ideas(b: any) {
-  const origins = ["fr", "us", "eu", "world"].filter((o) => Array.isArray(b.origins) && b.origins.includes(o));
-  const anywhere = !origins.length || origins.length === 4;
-  const genres = ids(b.genres, 10);
-  const like = ids(b.like, 3);
-  const people = ids(b.people, 3);
-  const minRating = within(b.minRating, 1, 9);
-  const maxRuntime = within(b.maxRuntime, 60, 300);
-  const from = within(b.from, 1900, 2100);
-  const to = within(b.to, 1900, 2100);
-  const sort = ["best", "gems"].includes(b.sort) ? b.sort : "popular";
-  const page = within(b.page, 1, 20) || 1;
-  const today = new Date().toISOString().slice(0, 10);
+interface Taste {
+  genres: number[];
+  like: number[];
+}
+interface Criteria {
+  type: Media;
+  origins: string[]; // vide : partout
+  minRating: number;
+  maxRuntime: number;
+  from: number;
+  to: number;
+  sort: "popular" | "best" | "gems";
+}
 
-  /* 1. « Dans le style de » : recommandations de chaque film, celles qui reviennent le plus d'abord. */
-  let close: any[] = [];
-  let styles: string[] = genres.length ? [genres.join("|")] : [];
-  if (like.length && page === 1) {
-    const [refs, theirs] = await Promise.all([
-      Promise.all(
-        like.map(async (id) => {
-          const [d, p2] = await Promise.all([
-            tmdb(`/movie/${id}`, { append_to_response: "recommendations,similar" }),
-            tmdb(`/movie/${id}/recommendations`, { page: "2" }).catch(() => ({ results: [] })),
-          ]);
-          return [...(d.recommendations?.results ?? []), ...(p2.results ?? []), ...(d.similar?.results ?? [])];
-        }),
-      ),
-      Promise.all(people.map((id) => tmdb(`/person/${id}/movie_credits`))),
-    ]);
-    const hits = new Map<number, number>();
-    for (const l of refs) for (const id of new Set<number>(l.map((m: any) => m.id))) hits.set(id, (hits.get(id) ?? 0) + 1);
-    const withPeople = new Set(theirs.flatMap((p: any) => [...(p.cast ?? []), ...(p.crew ?? []).filter((c: any) => c.job === "Director")].map((m: any) => m.id)));
-    const year = (m: any) => Number((m.release_date ?? "").slice(0, 4));
-    close = merge(refs)
-      .filter((m) => !like.includes(m.id) && !m.adult)
-      .filter((m) => !genres.length || (m.genre_ids ?? []).some((g: number) => genres.includes(g)))
-      .filter((m) => !people.length || withPeople.has(m.id))
-      .filter((m) => !minRating || ((m.vote_average ?? 0) >= minRating && m.vote_count >= 50))
-      .filter((m) => (!from || year(m) >= from) && (!to || (year(m) && year(m) <= to)))
-      .filter((m) => sort !== "gems" || (m.vote_count >= 80 && m.vote_count <= 1500 && m.vote_average >= 6.8))
-      .sort((a, z) => hits.get(z.id)! - hits.get(a.id)! || (sort === "best" ? z.vote_average - a.vote_average : 0));
-    // Pays et durée ne figurent pas dans les listes : on lit la fiche des premiers.
-    if (!anywhere || maxRuntime) {
-      const full = await Promise.all(close.slice(0, 40).map((m) => tmdb(`/movie/${m.id}`).catch(() => null)));
-      const ok = new Set(
-        full
-          .filter((d) => d && (!maxRuntime || (d.runtime > 0 && d.runtime <= maxRuntime)))
-          .filter((d) => anywhere || (d.origin_country?.length ? d.origin_country : (d.production_countries ?? []).map((c: any) => c.iso_3166_1)).some((c: string) => origins.includes(originOf(c))))
-          .map((d) => d.id),
-      );
-      close = close.filter((m) => ok.has(m.id));
-    }
-  }
-  /* Sans genre choisi, on complète avec les deux genres principaux de chaque film cité. */
-  if (like.length && !genres.length) {
-    const refs = await Promise.all(like.map((id) => tmdb(`/movie/${id}`)));
-    styles = [...new Set(refs.map((d) => (d.genres ?? []).slice(0, 2).map((g: any) => g.id).join(",")).filter(Boolean))];
-  }
-
-  /* 2. Recherche par critères. */
-  const params: Record<string, string> = {
-    include_adult: "false",
-    sort_by: sort === "popular" ? "popularity.desc" : "vote_average.desc",
-    "primary_release_date.lte": to ? [`${to}-12-31`, today].sort()[0] : today,
-    "with_runtime.gte": "60",
-    "vote_count.gte": people.length ? "10" : sort === "best" ? "300" : sort === "gems" ? "80" : "50",
-  };
-  if (sort === "gems") params["vote_count.lte"] = "1500";
-  if (from) params["primary_release_date.gte"] = `${from}-01-01`;
-  const floor = Math.max(minRating, sort === "gems" ? 6.8 : 0);
-  if (floor) params["vote_average.gte"] = String(floor);
-  if (maxRuntime) params["with_runtime.lte"] = String(maxRuntime);
-  if (people.length) params.with_people = people.join("|");
-  if (!genres.includes(DOCUMENTARY)) params.without_genres = String(DOCUMENTARY);
-
-  const searches: Record<string, string>[] = [];
-  for (const style of styles.length ? styles : [""])
-    for (const country of anywhere ? [""] : origins.flatMap((o) => COUNTRIES[o]))
-      searches.push({ ...params, ...(style ? { with_genres: style } : {}), ...(country ? { with_origin_country: country } : {}) });
-  const deep = Math.max(1, Math.floor(5 / searches.length)); // pages lues par recherche
-  const answers = await Promise.all(
-    searches.flatMap((q) => Array.from({ length: deep }, (_, i) => tmdb("/discover/movie", { ...q, page: String((page - 1) * deep + i + 1) }).catch((e) => (e.status === 401 ? Promise.reject(e) : { results: [] })))),
-  );
-  const rank = sort === "popular" ? "popularity" : "vote_average";
-  const wide = merge(answers.map((a) => a.results ?? [])).sort((a, z) => (z[rank] ?? 0) - (a[rank] ?? 0));
-  const known = new Set([...like, ...close.map((m) => m.id)]);
+/** Film ou série aimé : ses recommandations et ses deux genres principaux. */
+async function reference(type: Media, id: number) {
+  const [d, p2] = await Promise.all([
+    tmdb(`/${type}/${id}`, { append_to_response: "recommendations,similar" }),
+    tmdb(`/${type}/${id}/recommendations`, { page: "2" }).catch(() => ({ results: [] })),
+  ]);
   return {
-    close: close.map((m) => title(m, "movie")),
-    wide: wide.filter((m) => !known.has(m.id)).map((m) => title(m, "movie")),
-    more: page < 20 && answers.some((a) => (a.total_pages ?? 0) > page * deep),
+    genres: (d.genres ?? []).slice(0, 2).map((g: any) => g.id as number) as number[],
+    related: merge([[...(d.recommendations?.results ?? []), ...(p2.results ?? []), ...(d.similar?.results ?? [])]]),
   };
 }
 
-/** Suggestions pendant la frappe : films ou personnes. */
+/** Note, époque, pays et succès, d'après les informations présentes dans les listes. */
+function fits(c: Criteria, m: any): boolean {
+  if (m.adult) return false;
+  if (c.minRating && !((m.vote_average ?? 0) >= c.minRating && m.vote_count >= VOTES[c.type].popular)) return false;
+  const y = yearOf(m);
+  if ((c.from && !(y >= c.from)) || (c.to && !(y && y <= c.to))) return false;
+  if (c.sort === "gems") {
+    const [lo, hi] = VOTES[c.type].gems;
+    if (!(m.vote_count >= lo && m.vote_count <= hi && m.vote_average >= GEM_RATING[c.type])) return false;
+  }
+  return !(c.origins.length && m.origin_country?.length) || m.origin_country.some((x: string) => c.origins.includes(originOf(x)));
+}
+
+/** Pays (films) et durée ne figurent pas dans les listes : on lit la fiche des premiers. */
+async function checkDetails(c: Criteria, list: any[]): Promise<any[]> {
+  if (!c.maxRuntime && !(c.origins.length && c.type === "movie")) return list;
+  const full = await Promise.all(list.slice(0, 40).map((m) => tmdb(`/${c.type}/${m.id}`).catch(() => null)));
+  return list.slice(0, 40).filter((_, i) => {
+    const d = full[i];
+    if (!d) return false;
+    const runtime = c.type === "movie" ? d.runtime : (d.episode_run_time?.[0] ?? d.last_episode_to_air?.runtime);
+    if (c.maxRuntime && !(runtime > 0 && runtime <= c.maxRuntime)) return false;
+    const from = d.origin_country?.length ? d.origin_country : (d.production_countries ?? []).map((x: any) => x.iso_3166_1);
+    return !c.origins.length || from.some((x: string) => c.origins.includes(originOf(x)));
+  });
+}
+
+/** Recherche par critères. Chaque style est un filtre de genres TMDB (« 35|53 » : l'un ou l'autre ; « 35,53 » : les deux). */
+async function discover(c: Criteria, styles: string[], people: number[], page: number) {
+  const tv = c.type === "tv";
+  const today = new Date().toISOString().slice(0, 10);
+  const date = tv ? "first_air_date" : "primary_release_date";
+  const v = VOTES[c.type];
+  const params: Record<string, string> = {
+    include_adult: "false",
+    sort_by: c.sort === "popular" ? "popularity.desc" : "vote_average.desc",
+    [`${date}.lte`]: c.to ? [`${c.to}-12-31`, today].sort()[0] : today,
+    "vote_count.gte": String(people.length ? 10 : c.sort === "gems" ? v.gems[0] : v[c.sort]),
+  };
+  if (!tv) params["with_runtime.gte"] = "60";
+  if (c.sort === "gems") params["vote_count.lte"] = String(v.gems[1]);
+  if (c.from) params[`${date}.gte`] = `${c.from}-01-01`;
+  const floor = Math.max(c.minRating, c.sort === "gems" ? GEM_RATING[c.type] : 0);
+  if (floor) params["vote_average.gte"] = String(floor);
+  if (c.maxRuntime) params["with_runtime.lte"] = String(c.maxRuntime);
+  if (people.length) params.with_people = people.join("|");
+  const asked = new Set(styles.flatMap((s) => s.split(/[|,]/)).map(Number));
+  const skip = SKIP[c.type].filter((g) => !asked.has(g));
+  if (skip.length) params.without_genres = skip.join(",");
+
+  const countries = c.origins.length ? c.origins.flatMap((o) => COUNTRIES[o]) : [""];
+  const kept = (styles.length ? styles : [""]).slice(0, Math.max(1, Math.floor(MAX_SEARCHES / countries.length)));
+  const searches = kept.flatMap((style) => countries.map((country) => ({ ...params, ...(style ? { with_genres: style } : {}), ...(country ? { with_origin_country: country } : {}) })));
+  const deep = Math.max(1, Math.floor(5 / searches.length)); // pages lues par recherche
+  const answers = await Promise.all(
+    searches.flatMap((q) =>
+      Array.from({ length: deep }, (_, i) => tmdb(`/discover/${c.type}`, { ...q, page: String((page - 1) * deep + i + 1) }).catch((e) => (e.status === 401 ? Promise.reject(e) : { results: [] }))),
+    ),
+  );
+  return {
+    found: ranked(c, merge(answers.map((a) => a.results ?? []))),
+    more: page < 20 && answers.some((a) => (a.total_pages ?? 0) > page * deep),
+  };
+}
+const ranked = (c: Criteria, l: any[]) => {
+  const key = c.sort === "popular" ? "popularity" : "vote_average";
+  return [...l].sort((a, z) => (z[key] ?? 0) - (a[key] ?? 0));
+};
+const hasGenre = (m: any, genres: number[]) => (m.genre_ids ?? []).some((g: number) => genres.includes(g));
+
+/** Rôles et réalisations de chaque personne. */
+async function creditsOf(type: Media, people: number[]): Promise<any[]> {
+  const all = await Promise.all(people.map((id) => tmdb(`/person/${id}/${type}_credits`)));
+  return merge(
+    all.map((p) => [
+      ...(p.cast ?? []).filter((m: any) => !/^(self|himself|herself|lui-même|elle-même)\b/i.test(m.character ?? "")),
+      ...(p.crew ?? []).filter((m: any) => m.job === "Director" || m.job === "Creator"),
+    ]),
+  );
+}
+
+async function solo(c: Criteria, t: Taste, people: number[], page: number) {
+  const refs = await Promise.all(t.like.map((id) => reference(c.type, id)));
+  const credits = people.length && (t.like.length || c.type === "tv") ? await creditsOf(c.type, people) : [];
+  const theirs = new Set(credits.map((m) => m.id));
+
+  /* « Dans le style de » : les recommandations communes à plusieurs titres d'abord. */
+  let close: any[] = [];
+  if (page === 1 && refs.length) {
+    const hits = (m: any) => refs.filter((r) => r.related.some((x) => x.id === m.id)).length;
+    close = merge(refs.map((r) => r.related))
+      .filter((m) => !t.like.includes(m.id) && (!t.genres.length || hasGenre(m, t.genres)) && (!people.length || theirs.has(m.id)) && fits(c, m))
+      .map((m) => ({ m, n: hits(m) }))
+      .sort((a, z) => z.n - a.n || (c.sort === "best" ? z.m.vote_average - a.m.vote_average : 0))
+      .map((x) => x.m);
+    close = await checkDetails(c, close);
+  }
+  /* TMDB ne sait pas chercher les séries par personne : on part de sa filmographie. */
+  if (people.length && c.type === "tv") {
+    const list = credits.filter((m) => (!t.genres.length || hasGenre(m, t.genres)) && (t.genres.length || !hasGenre(m, SKIP.tv)) && fits(c, m));
+    return { close, wide: page === 1 ? await checkDetails(c, ranked(c, list)) : [], more: false };
+  }
+  const styles = t.genres.length ? [t.genres.join("|")] : [...new Set(refs.map((r) => r.genres.join(",")).filter(Boolean))];
+  const { found, more } = await discover(c, styles, people, page);
+  return { close, wide: found, more };
+}
+
+/** À deux : seulement des titres qui ont de quoi plaire à chacun. */
+async function duo(c: Criteria, tastes: Taste[], page: number) {
+  const sides = await Promise.all(
+    tastes.map(async (t) => {
+      const refs = await Promise.all(t.like.map((id) => reference(c.type, id)));
+      return { genres: t.genres.length ? t.genres : [...new Set(refs.flatMap((r) => r.genres))], refs: refs.map((r) => new Set(r.related.map((m) => m.id))), related: merge(refs.map((r) => r.related)) };
+    }),
+  );
+  const [a, b] = sides;
+  /** 0 : rien pour lui plaire ; 1 : un genre voulu ; +2 par titre aimé qui le recommande. */
+  const score = (s: (typeof sides)[number], m: any) => (hasGenre(m, s.genres) ? 1 : 0) + 2 * s.refs.filter((r) => r.has(m.id)).length;
+  const both = (m: any) => {
+    const [x, y] = [score(a, m), score(b, m)];
+    return Math.min(x, y) * 10 + x + y;
+  };
+  const liked = tastes.flatMap((t) => t.like);
+  let close: any[] = [];
+  if (page === 1) {
+    close = merge(sides.map((s) => s.related))
+      .filter((m) => !liked.includes(m.id) && score(a, m) && score(b, m) && fits(c, m))
+      .sort((x, y) => both(y) - both(x) || (y.vote_average ?? 0) - (x.vote_average ?? 0));
+    close = await checkDetails(c, close);
+  }
+  /* Un genre de chacun, réunis dans le même titre ; un genre commun compte tel quel. */
+  const pairs = a.genres.flatMap((x) => b.genres.map((y) => (x === y ? String(x) : [x, y].sort((p, q) => p - q).join(","))));
+  const styles = [...new Set(pairs)].sort((x, y) => x.split(",").length - y.split(",").length).slice(0, 6);
+  if (!styles.length) return { close, wide: [], more: false };
+  const { found, more } = await discover(c, styles, [], page);
+  return { close, wide: found, more };
+}
+
+async function ideas(b: any) {
+  const origins = ["fr", "us", "eu", "world"].filter((o) => Array.isArray(b.origins) && b.origins.includes(o));
+  const c: Criteria = {
+    type: b.type === "tv" ? "tv" : "movie",
+    origins: origins.length === 4 ? [] : origins,
+    minRating: within(b.minRating, 1, 9),
+    maxRuntime: within(b.maxRuntime, 15, 300),
+    from: within(b.from, 1900, 2100),
+    to: within(b.to, 1900, 2100),
+    sort: ["best", "gems"].includes(b.sort) ? b.sort : "popular",
+  };
+  const page = within(b.page, 1, 20) || 1;
+  const taste = (t: any): Taste => ({ genres: ids(t?.genres, 10), like: ids(t?.like, 3) });
+  const two = [taste(b), taste(b.partner)];
+  const r = b.partner && two.every((t) => t.genres.length || t.like.length) ? await duo(c, two, page) : await solo(c, two[0], ids(b.people, 3), page);
+  const known = new Set([...two.flatMap((t) => t.like), ...r.close.map((m: any) => m.id)]);
+  return { close: r.close.map((m: any) => title(m, c.type)), wide: r.wide.filter((m: any) => !known.has(m.id)).map((m: any) => title(m, c.type)), more: r.more };
+}
+
+/** Suggestions pendant la frappe : films, séries ou personnes. */
 async function suggest(b: any) {
   const query = String(b.q ?? "").slice(0, 100).trim();
   if (query.length < 2) return [];
-  const kind = b.kind === "person" ? "person" : "movie";
+  const kind = b.kind === "person" || b.kind === "tv" ? b.kind : "movie";
   const { results = [] } = await tmdb(`/search/${kind}`, { query, include_adult: "false" });
   return results.slice(0, 6).map((r: any) =>
-    kind === "movie"
-      ? { id: r.id, name: r.title ?? "", detail: (r.release_date ?? "").slice(0, 4), image: r.poster_path ?? null }
-      : { id: r.id, name: r.name ?? "", detail: (r.known_for ?? []).map((k: any) => k.title ?? k.name).filter(Boolean).slice(0, 2).join(", "), image: r.profile_path ?? null },
+    kind === "person"
+      ? { id: r.id, name: r.name ?? "", detail: (r.known_for ?? []).map((k: any) => k.title ?? k.name).filter(Boolean).slice(0, 2).join(", "), image: r.profile_path ?? null }
+      : { id: r.id, name: r.title ?? r.name ?? "", detail: (r.release_date ?? r.first_air_date ?? "").slice(0, 4), image: r.poster_path ?? null },
   );
 }
 

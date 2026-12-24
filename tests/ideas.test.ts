@@ -18,9 +18,9 @@ globalThis.fetch = (async (input: string) => {
   asked.push(u);
   const p = u.pathname.replace("/3", "");
   const id = p.split("/")[2];
-  if (p === "/discover/movie") return Response.json({ results: [m(10), m(50), m(51)], total_pages: 9 });
+  if (p.startsWith("/discover/")) return Response.json({ results: [m(10), m(50), m(51)], total_pages: 9 });
   if (p.endsWith("/recommendations")) return Response.json({ results: [] });
-  if (p.endsWith("/movie_credits")) return Response.json({ cast: [m(10)], crew: [{ ...m(12), job: "Director" }, { ...m(14), job: "Producer" }] });
+  if (p.endsWith("_credits")) return Response.json({ cast: [m(10)], crew: [{ ...m(12), job: "Director" }, { ...m(14), job: "Producer" }] });
   if (p === "/search/movie") return Response.json({ results: [m(1, { poster_path: "/a" })] });
   return Response.json({ ...m(Number(id)), genres: [{ id: 53 }, { id: 18 }, { id: 80 }], runtime: id === "12" ? 150 : 90, origin_country: id === "10" ? ["FR", "BE"] : ["US"], recommendations: { results: recs[id] ?? [] }, similar: { results: [] } });
 }) as typeof fetch;
@@ -32,7 +32,7 @@ const ideas = async (q: object) => {
   const b = await r.json();
   return { close: b.close.map((x: { id: number }) => x.id), wide: b.wide.map((x: { id: number }) => x.id), more: b.more, first: b.wide[0] };
 };
-const discover = () => asked.filter((u) => u.pathname.endsWith("/discover/movie"));
+const discover = () => asked.filter((u) => u.pathname.includes("/discover/"));
 beforeEach(() => void (asked = []));
 
 test("sans critère : cinq pages, triées par popularité, sans documentaire", async () => {
@@ -75,4 +75,36 @@ test("valeurs fantaisistes ignorées", async () => {
   assert.equal(q.get("with_genres"), "35");
   assert.equal(q.has("vote_average.gte"), false);
   assert.equal(q.get("page"), "1");
+});
+
+test("séries : dates, pays et genres propres aux séries", async () => {
+  await ideas({ type: "tv", origins: ["fr"], from: 2010, maxRuntime: 30 });
+  const q = discover();
+  assert.ok(q[0].pathname.endsWith("/discover/tv"));
+  assert.equal(q[0].searchParams.get("first_air_date.gte"), "2010-01-01");
+  assert.equal(q[0].searchParams.get("with_runtime.lte"), "30");
+  assert.match(q[0].searchParams.get("without_genres")!, /10767/);
+  asked = [];
+  assert.deepEqual((await ideas({ type: "tv", people: [5] })).wide, [12, 10]);
+  assert.equal(discover().length, 0, "pas de filtre par personne pour les séries chez TMDB");
+});
+
+test("à deux : seulement ce qui plaît aux deux, le meilleur compromis d'abord", async () => {
+  const r = await ideas({ like: [1], partner: { like: [2], genres: [] } });
+  assert.deepEqual(r.close, [12], "recommandé par les deux ; les autres n'ont aucun genre voulu");
+  assert.deepEqual([...new Set(discover().map((u) => u.searchParams.get("with_genres")))], ["53", "18", "18,53"]);
+  asked = [];
+  // 11 est un film d'horreur (27) recommandé par le titre aimé du premier ; l'autre aime l'horreur.
+  assert.deepEqual((await ideas({ like: [1], partner: { genres: [27], like: [] } })).close, [11]);
+  asked = [];
+  await ideas({ genres: [35], partner: { genres: [53], like: [] } });
+  assert.deepEqual([...new Set(discover().map((u) => u.searchParams.get("with_genres")))], ["35,53"]);
+  asked = [];
+  await ideas({ genres: [35], partner: { genres: [], like: [] } });
+  assert.equal(discover()[0].searchParams.get("with_genres"), "35", "l'autre n'a rien choisi : recherche normale");
+});
+
+test("jamais plus de trente recherches à la fois", async () => {
+  await ideas({ origins: ["fr", "eu", "world"], genres: [35, 53, 28], partner: { genres: [18, 80, 27], like: [] } });
+  assert.ok(discover().length <= 30, String(discover().length));
 });

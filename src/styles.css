@@ -360,3 +360,8 @@ ul.welcome { padding-left: 1.2rem; }
 .ideas-results { scroll-margin-top: 5rem; padding: 1.2rem 0; display: grid; gap: 1rem; justify-items: start; }
 .ideas-results > * { margin: 0; max-width: 100%; }
 .ideas-results .cat-grid, .ideas-results .more { width: 100%; }
+.moods button { background: #3a2527; }
+.moods button:hover { background: #5a2a2e; }
+.taste { display: grid; gap: 0.8rem; }
+.taste.duo { border: 1px solid #444; border-radius: 8px; padding: 1rem; }
+.ideas .taste.duo > h3:first-child { color: var(--red); font-size: 1.1rem; }

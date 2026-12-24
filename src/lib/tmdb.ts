@@ -54,7 +54,7 @@ export const tmdbTitle = (q: { type: "movie" | "tv"; id?: number; title: string;
   call<TmdbDetails>({ action: "title", ...q }).then((d) => (Array.isArray(d?.cast) && Array.isArray(d.related) ? d : null));
 export const tmdbPerson = (id: number) => call<TmdbPerson>({ action: "person", id }).then((p) => (Array.isArray(p?.credits) ? p : null));
 
-/* ---------------------------------------------------------------- idées de films */
+/* ---------------------------------------------------------------- idées de films et de séries */
 export type Origin = "fr" | "us" | "eu" | "world";
 export interface Suggestion {
   id: number;
@@ -63,10 +63,13 @@ export interface Suggestion {
   image: string | null;
 }
 export interface IdeaQuery {
+  type: "movie" | "tv";
   origins: Origin[];
   genres: number[];
   like: number[];
   people: number[];
+  /** À deux : les goûts de l'autre personne. */
+  partner?: { genres: number[]; like: number[] };
   minRating: number;
   maxRuntime: number;
   from: number;
@@ -74,9 +77,9 @@ export interface IdeaQuery {
   sort: "popular" | "best" | "gems";
 }
 export interface Ideas {
-  /** Recommandations tirées des films cités. */
+  /** Recommandations tirées des titres cités. */
   close: TmdbTitle[];
-  /** Films qui répondent aux critères. */
+  /** Titres qui répondent aux critères. */
   wide: TmdbTitle[];
   more: boolean;
 }
@@ -85,4 +88,4 @@ export const tmdbIdeas = (q: IdeaQuery, page: number) =>
     if (!Array.isArray(r?.close) || !Array.isArray(r.wide)) throw new Error("Réponse inattendue");
     return r;
   });
-export const tmdbSuggest = (kind: "movie" | "person", q: string) => call<Suggestion[]>({ action: "suggest", kind, q }).then((r) => (Array.isArray(r) ? r : []));
+export const tmdbSuggest = (kind: "movie" | "tv" | "person", q: string) => call<Suggestion[]>({ action: "suggest", kind, q }).then((r) => (Array.isArray(r) ? r : []));

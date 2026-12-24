@@ -1,18 +1,53 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Catalog, Item, Playlist } from "../lib/types";
-import { findHistory } from "../lib/library";
+import { findHistory, getHistory } from "../lib/library";
 import { findInCatalog, parseTitle } from "../lib/titles";
 import { tmdbIdeas, tmdbImage, tmdbSuggest, type IdeaQuery, type Origin, type Suggestion, type TmdbTitle } from "../lib/tmdb";
 import { TmdbCredit } from "../components/People";
 import Card from "../components/Card";
 
 const ORIGINS: [Origin, string][] = [["fr", "Français"], ["us", "Américain"], ["eu", "Européen"], ["world", "D'ailleurs"]];
-const GENRES: [number, string][] = [
-  [35, "Comédie"], [53, "Thriller"], [28, "Action"], [18, "Drame"], [80, "Policier"], [10749, "Romance"], [878, "Science-fiction"], [12, "Aventure"], [27, "Horreur"],
-  [9648, "Mystère"], [14, "Fantastique"], [16, "Animation"], [10751, "Famille"], [36, "Histoire"], [10752, "Guerre"], [10402, "Musique"], [37, "Western"], [99, "Documentaire"],
-];
+type Media = "movie" | "tv";
+const MEDIA: [Media, string][] = [["movie", "Un film"], ["tv", "Une série"]];
+const GENRES: Record<Media, [number, string][]> = {
+  movie: [
+    [35, "Comédie"], [53, "Thriller"], [28, "Action"], [18, "Drame"], [80, "Policier"], [10749, "Romance"], [878, "Science-fiction"], [12, "Aventure"], [27, "Horreur"],
+    [9648, "Mystère"], [14, "Fantastique"], [16, "Animation"], [10751, "Famille"], [36, "Histoire"], [10752, "Guerre"], [10402, "Musique"], [37, "Western"], [99, "Documentaire"],
+  ],
+  // TMDB classe les séries autrement : ni thriller, ni horreur, ni romance.
+  tv: [
+    [35, "Comédie"], [80, "Policier"], [18, "Drame"], [9648, "Mystère"], [10759, "Action et aventure"], [10765, "Science-fiction et fantastique"],
+    [16, "Animation"], [10751, "Famille"], [10762, "Pour enfants"], [10768, "Guerre et politique"], [37, "Western"], [99, "Documentaire"],
+  ],
+};
+/** Ambiances : un clic règle les critères et lance la recherche. */
+const MOODS: Record<Media, [string, Partial<Criteria>][]> = {
+  movie: [
+    ["👨‍👩‍👧 En famille", { genres: [10751], minRating: 6 }],
+    ["😂 Envie de rire", { genres: [35], minRating: 6 }],
+    ["😱 Frissons", { genres: [27, 53], minRating: 6 }],
+    ["🔍 Enquête", { genres: [80, 9648], minRating: 6 }],
+    ["💥 Ça bouge", { genres: [28], minRating: 6 }],
+    ["🚀 Évasion", { genres: [12, 14, 878], minRating: 6 }],
+    ["💕 Romantique", { genres: [10749], minRating: 6 }],
+    ["🌙 Court, avant de dormir", { maxRuntime: 95, minRating: 6 }],
+    ["💎 Pépite méconnue", { sort: "gems" }],
+  ],
+  tv: [
+    ["👨‍👩‍👧 En famille", { genres: [10751], minRating: 6 }],
+    ["😂 Envie de rire", { genres: [35], minRating: 7 }],
+    ["🔍 Enquête", { genres: [80, 9648], minRating: 7 }],
+    ["💥 Ça bouge", { genres: [10759], minRating: 7 }],
+    ["🚀 Évasion", { genres: [10765], minRating: 7 }],
+    ["🌙 Épisodes courts", { maxRuntime: 30, minRating: 7 }],
+    ["💎 Pépite méconnue", { sort: "gems" }],
+  ],
+};
 const RATINGS: [number, string][] = [[0, "Peu importe"], [6, "6 et plus"], [7, "7 et plus"], [8, "8 et plus"]];
-const LENGTHS: [number, string][] = [[0, "Peu importe"], [95, "Court (1 h 35 max)"], [120, "2 h max"]];
+const LENGTHS: Record<Media, [number, string][]> = {
+  movie: [[0, "Peu importe"], [95, "Court (1 h 35 max)"], [120, "2 h max"]],
+  tv: [[0, "Peu importe"], [30, "30 min max"], [50, "50 min max"]],
+};
 const THIS_YEAR = new Date().getFullYear();
 const PERIODS: [string, string, number, number][] = [
   ["", "Peu importe", 0, 0],
@@ -25,6 +60,11 @@ const PERIODS: [string, string, number, number][] = [
 const SORTS: [IdeaQuery["sort"], string][] = [["popular", "Les plus connus"], ["best", "Les mieux notés"], ["gems", "Les pépites méconnues"]];
 
 interface Criteria {
+  type: Media;
+  /** Mode à deux : genres et titres aimés de l'autre personne. */
+  duo: boolean;
+  genres2: number[];
+  like2: Suggestion[];
   origins: Origin[];
   genres: number[];
   like: Suggestion[];
@@ -35,9 +75,9 @@ interface Criteria {
   sort: IdeaQuery["sort"];
   hideSeen: boolean;
 }
-const EMPTY: Criteria = { origins: [], genres: [], like: [], people: [], minRating: 0, maxRuntime: 0, period: "", sort: "popular", hideSeen: true };
+const EMPTY: Criteria = { type: "movie", duo: false, genres2: [], like2: [], origins: [], genres: [], like: [], people: [], minRating: 0, maxRuntime: 0, period: "", sort: "popular", hideSeen: true };
 
-/** Film proposé : la fiche du catalogue, avec la note et l'année de TMDB. */
+/** Titre proposé : la fiche du catalogue, avec la note et l'année de TMDB. */
 interface Idea {
   item: Item;
   caption: string;
@@ -45,6 +85,8 @@ interface Idea {
 }
 interface Results {
   query: IdeaQuery;
+  type: Media;
+  duo: boolean;
   ideas: Idea[];
   missing: TmdbTitle[];
   page: number;
@@ -80,7 +122,7 @@ function Chips<T extends string | number>({ options, on, pick }: { options: [T, 
 }
 
 /** Champ de recherche TMDB : trois choix au plus, affichés en pastilles. */
-function Picker({ kind, label, placeholder, value, onChange }: { kind: "movie" | "person"; label: string; placeholder: string; value: Suggestion[]; onChange: (v: Suggestion[]) => void }) {
+function Picker({ kind, id, label, placeholder, value, onChange }: { kind: Media | "person"; id: string; label: string; placeholder: string; value: Suggestion[]; onChange: (v: Suggestion[]) => void }) {
   const [q, setQ] = useState("");
   const [found, setFound] = useState<Suggestion[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -101,7 +143,6 @@ function Picker({ kind, label, placeholder, value, onChange }: { kind: "movie" |
     if (!value.some((v) => v.id === s.id)) onChange([...value, s]);
     setQ("");
   };
-  const id = `pick-${kind}`;
   return (
     <div className="picker">
       <label htmlFor={id}>{label}</label>
@@ -157,7 +198,7 @@ interface Props {
   onBack: () => void;
 }
 
-/** « Que regarder ? » : des idées de films selon l'envie du moment, prises dans l'abonnement. */
+/** « Que regarder ? » : des idées de films ou de séries selon l'envie du moment, prises dans l'abonnement. */
 export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Props) {
   const [c, setC] = useState<Criteria>(savedCriteria);
   const [results, setResults] = useState<Results | null>(savedResults?.playlistId === playlist.id ? savedResults.results : null);
@@ -179,22 +220,41 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
   const set = (p: Partial<Criteria>) => setC((x) => ({ ...x, ...p }));
   const toggle = <T,>(l: T[], v: T) => (l.includes(v) ? l.filter((x) => x !== v) : [...l, v]);
 
+  const started = useMemo(() => new Set(getHistory(playlist.id).map((h) => h.extra?.seriesId)), [playlist.id, results]); // eslint-disable-line react-hooks/exhaustive-deps
+  const seenBefore = (it: Item) => (it.section === "series" ? started.has(it.id) : !!findHistory(playlist.id, it.key));
+
+  const setType = (type: Media) => {
+    if (type === c.type) return;
+    run.current++;
+    setBusy(false);
+    setResults(null);
+    set({ type, genres: [], genres2: [], like: [], like2: [], maxRuntime: 0 });
+  };
+  const mood = (m: Partial<Criteria>) => {
+    const next: Criteria = { ...EMPTY, type: c.type, origins: c.origins, hideSeen: c.hideSeen, ...m };
+    setC(next);
+    void search(null, next);
+  };
+  const ready = !c.duo || (c.genres.length + c.like.length > 0 && c.genres2.length + c.like2.length > 0);
+
   /** Interroge TMDB par lots jusqu'à trouver assez de films présents dans l'abonnement. */
-  const search = async (previous: Results | null) => {
+  const search = async (previous: Results | null, c: Criteria) => {
     const me = ++run.current;
     const [, , from, to] = PERIODS.find((p) => p[0] === c.period)!;
     const query: IdeaQuery = previous?.query ?? {
+      type: c.type,
       origins: c.origins,
       genres: c.genres,
       like: c.like.map((l) => l.id),
-      people: c.people.map((p) => p.id),
+      people: c.duo ? [] : c.people.map((p) => p.id),
+      partner: c.duo ? { genres: c.genres2, like: c.like2.map((l) => l.id) } : undefined,
       minRating: c.minRating,
       maxRuntime: c.maxRuntime,
       from,
       to,
       sort: c.sort,
     };
-    const next: Results = previous ? { ...previous, ideas: [...previous.ideas], missing: [...previous.missing] } : { query, ideas: [], missing: [], page: 0, more: true };
+    const next: Results = previous ? { ...previous, ideas: [...previous.ideas], missing: [...previous.missing] } : { query, type: c.type, duo: c.duo, ideas: [], missing: [], page: 0, more: true };
     const seen = new Set(next.ideas.map((i) => i.item.key));
     const off = new Set(hidden);
     const goal = next.ideas.length + WANTED;
@@ -212,7 +272,7 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
           next.missing.push(t);
           continue;
         }
-        if (seen.has(it.key) || (c.hideSeen && findHistory(playlist.id, it.key))) continue;
+        if (seen.has(it.key) || (c.hideSeen && seenBefore(it))) continue;
         seen.add(it.key);
         got.push({
           item: it.image || !t.poster ? it : { ...it, image: tmdbImage(t.poster, "w342") },
@@ -247,7 +307,7 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
     onOpen(pool[Math.floor(Math.random() * pool.length)].item);
   };
   const grid = (ideas: Idea[]) => (
-    <div className="cat-grid movie">
+    <div className={`cat-grid ${results!.type === "tv" ? "series" : "movie"}`}>
       {ideas.map((i) => (
         <Card key={i.item.key} item={{ ...i.item, name: parseTitle(i.item.name).title }} caption={i.caption} onOpen={() => onOpen(i.item)} />
       ))}
@@ -265,33 +325,66 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
         className="pl-form"
         onSubmit={(e) => {
           e.preventDefault();
-          void search(null);
+          if (ready) void search(null, c);
         }}
       >
-        <p className="hint">Choisis ce que tu veux, tout est facultatif. On ne te propose que des films présents dans ton abonnement.</p>
-        <h3>Plutôt un film…</h3>
+        <p className="hint">Choisis ce que tu veux, tout est facultatif. Seuls les titres présents dans ton abonnement sont proposés.</p>
+        <div className="seg">
+          {MEDIA.map(([v, label]) => (
+            <button type="button" key={v} className={c.type === v ? "on" : ""} aria-pressed={c.type === v} onClick={() => setType(v)}>{label}</button>
+          ))}
+        </div>
+        <h3>Une ambiance, en un clic</h3>
+        <div className="chips moods">
+          {MOODS[c.type].map(([label, m]) => (
+            <button type="button" key={label} disabled={busy} onClick={() => mood(m)}>{label}</button>
+          ))}
+        </div>
+        <h3>Ou précise ton envie</h3>
+        <div className="seg">
+          <button type="button" className={c.duo ? "" : "on"} aria-pressed={!c.duo} onClick={() => set({ duo: false })}>Pour moi</button>
+          <button type="button" className={c.duo ? "on" : ""} aria-pressed={c.duo} onClick={() => set({ duo: true })}>À deux</button>
+        </div>
+        <h3>{c.type === "tv" ? "Plutôt une série…" : "Plutôt un film…"}</h3>
         <Chips options={ORIGINS} on={(v) => c.origins.includes(v)} pick={(v) => set({ origins: toggle(c.origins, v) })} />
-        <h3>Du genre…</h3>
-        <Chips options={GENRES} on={(v) => c.genres.includes(v)} pick={(v) => set({ genres: toggle(c.genres, v) })} />
-        <Picker kind="movie" label="Dans le style de…" placeholder="Un film que tu as aimé" value={c.like} onChange={(like) => set({ like })} />
-        <Picker kind="person" label="Avec…" placeholder="Un acteur, une actrice, un réalisateur" value={c.people} onChange={(people) => set({ people })} />
+        {c.duo && <p className="hint">Chacun choisit au moins un genre ou un titre qu'il aime. On cherche ce qui plaira aux deux.</p>}
+        {(c.duo ? [1, 2] : [1]).map((who) => {
+          const [genres, like] = who === 1 ? (["genres", "like"] as const) : (["genres2", "like2"] as const);
+          return (
+            <div key={who} className={c.duo ? "taste duo" : "taste"}>
+              {c.duo && <h3>{who === 1 ? "Toi" : "L'autre personne"}</h3>}
+              <h3>Du genre…</h3>
+              <Chips options={GENRES[c.type]} on={(v) => c[genres].includes(v)} pick={(v) => set({ [genres]: toggle(c[genres], v) })} />
+              <Picker
+                key={c.type}
+                kind={c.type}
+                id={`pick-like${who}`}
+                label="Dans le style de…"
+                placeholder={c.type === "tv" ? "Une série que tu as aimée" : "Un film que tu as aimé"}
+                value={c[like]}
+                onChange={(v) => set({ [like]: v })}
+              />
+            </div>
+          );
+        })}
+        {!c.duo && <Picker kind="person" id="pick-person" label="Avec…" placeholder="Un acteur, une actrice, un réalisateur" value={c.people} onChange={(people) => set({ people })} />}
         <details open={extra > 0 || undefined}>
           <summary>Note, durée, époque…{extra > 0 && ` (${extra})`}</summary>
           <h3>Note minimum</h3>
           <Chips options={RATINGS} on={(v) => c.minRating === v} pick={(minRating) => set({ minRating })} />
-          <h3>Durée</h3>
-          <Chips options={LENGTHS} on={(v) => c.maxRuntime === v} pick={(maxRuntime) => set({ maxRuntime })} />
+          <h3>{c.type === "tv" ? "Durée d'un épisode" : "Durée"}</h3>
+          <Chips options={LENGTHS[c.type]} on={(v) => c.maxRuntime === v} pick={(maxRuntime) => set({ maxRuntime })} />
           <h3>Époque</h3>
           <Chips options={PERIODS.map(([v, l]) => [v, l] as [string, string])} on={(v) => c.period === v} pick={(period) => set({ period })} />
           <h3>Montrer d'abord</h3>
           <Chips options={SORTS} on={(v) => c.sort === v} pick={(sort) => set({ sort })} />
           <label className="pw-show">
-            <input type="checkbox" checked={c.hideSeen} onChange={(e) => set({ hideSeen: e.target.checked })} /> Masquer les films que j'ai déjà lancés
+            <input type="checkbox" checked={c.hideSeen} onChange={(e) => set({ hideSeen: e.target.checked })} /> Masquer ce que j'ai déjà commencé
           </label>
         </details>
         <div className="row-actions">
-          <button className="primary" disabled={busy}>{busy ? "Recherche…" : "Donne-moi des idées"}</button>
-          <button type="button" className="ghost" onClick={() => setC(EMPTY)}>Tout effacer</button>
+          <button className="primary" disabled={busy || !ready}>{busy ? "Recherche…" : "Donne-moi des idées"}</button>
+          <button type="button" className="ghost" onClick={() => setC({ ...EMPTY, type: c.type, duo: c.duo })}>Tout effacer</button>
         </div>
       </form>
 
@@ -303,14 +396,14 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
             {results.ideas.length > 1 && (
               <button className="ghost" onClick={surprise}>🎲 Choisis pour moi</button>
             )}
-            {close.length > 0 && <h3>Dans le même esprit</h3>}
+            {close.length > 0 && <h3>{results.duo ? "Les meilleurs compromis" : "Dans le même esprit"}</h3>}
             {close.length > 0 && grid(close)}
-            {close.length > 0 && wide.length > 0 && <h3>Du même genre</h3>}
+            {wide.length > 0 && (close.length > 0 || results.duo) && <h3>{results.duo ? "Un peu des deux" : "Du même genre"}</h3>}
             {wide.length > 0 && grid(wide)}
-            {!results.ideas.length && <p>Aucun film de ton abonnement ne correspond. Enlève un critère et réessaie.</p>}
+            {!results.ideas.length && <p>Rien dans ton abonnement ne correspond. Enlève un critère et réessaie.</p>}
             {results.more && (
               <div className="more">
-                <button className="ghost" disabled={busy} onClick={() => search(results)}>{busy ? "Recherche…" : "D'autres idées"}</button>
+                <button className="ghost" disabled={busy} onClick={() => search(results, { ...c, duo: results.duo })}>{busy ? "Recherche…" : "D'autres idées"}</button>
               </div>
             )}
             {results.missing.length > 0 && (
