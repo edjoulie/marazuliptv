@@ -177,12 +177,12 @@ async function reference(type: Media, id: number, count: number, welcome: number
   const all: number[] = (d.genres ?? []).map((g: any) => g.id);
   const telling = all.filter((g) => g !== DRAMA);
   const shape = SHAPE.filter((g) => !all.includes(g) && !welcome.includes(g));
-  const themes: number[] = (d.keywords?.keywords ?? d.keywords?.results ?? []).filter((k: any) => !VAGUE.test(k.name)).map((k: any) => k.id).slice(0, Math.floor(18 / count));
+  const themes: number[] = themesOf(d).slice(0, Math.floor(18 / count));
 
   const lists = await Promise.all(
     themes.map((k) => tmdb(`/discover/${type}`, { include_adult: "false", sort_by: "popularity.desc", with_keywords: String(k), "vote_count.gte": "10", ...(shape.length ? { without_genres: shape.join(",") } : {}) }).catch(none)),
   );
-  const weight = new Map(themes.map((k, i) => [k, Math.min(2.5, Math.max(0.5, 4 - Math.log10((lists[i].total_results ?? 0) + 1)))]));
+  const weight = new Map(themes.map((k, i) => [k, rarity(lists[i].total_results ?? 0)]));
   const recommended = [...(d.recommendations?.results ?? []), ...(p2.results ?? [])];
   const advised = new Set(recommended.map((m: any) => m.id));
 
@@ -287,9 +287,61 @@ async function creditsOf(type: Media, people: number[]): Promise<any[]> {
   );
 }
 
-async function solo(c: Criteria, t: Taste, people: number[], page: number) {
+const themesOf = (d: any): number[] => (d.keywords?.keywords ?? d.keywords?.results ?? []).filter((k: any) => !VAGUE.test(k.name)).map((k: any) => k.id);
+/** Un thème rare en dit plus qu'un thème courant. */
+const rarity = (total: number) => Math.min(2.5, Math.max(0.5, 4 - Math.log10(total + 1)));
+const count = <T>(l: T[]) => l.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<T, number>());
+
+interface Profile {
+  /** Genres le plus souvent aimés (positif) ou pas aimés (négatif), et recommandations tirées des avis. */
+  affinity: (m: any) => number;
+  /** Titres tirés des titres aimés, du plus au moins prometteur. */
+  picks: any[];
+}
+
+/** Goûts d'après les avis donnés sur le site : titres aimés et pas aimés. */
+async function profile(type: Media, liked: number[], disliked: number[], welcome: number[]): Promise<Profile> {
+  const read = (l: number[]) => Promise.all(l.map((id) => tmdb(`/${type}/${id}`, { append_to_response: "recommendations,keywords" }).catch(() => null))).then((a) => a.filter(Boolean));
+  const [yes, no] = await Promise.all([read(liked), read(disliked)]);
+  const genres = (l: any[]) => count(l.flatMap((d) => (d.genres ?? []).map((g: any) => g.id as number)));
+  const advised = (l: any[]) => count(l.flatMap((d) => (d.recommendations?.results ?? []).map((m: any) => m.id as number)));
+  const [gYes, gNo, aYes, aNo] = [genres(yes), genres(no), advised(yes), advised(no)];
+  // Le « + 2 » évite qu'un seul avis condamne ou impose tout un genre.
+  const pref = (g: number) => ((gYes.get(g) ?? 0) / (yes.length + 2) - (gNo.get(g) ?? 0) / (no.length + 2)) * (g === DRAMA ? 0.5 : 1);
+  const taste = (m: any) => {
+    const l: number[] = m.genre_ids ?? [];
+    return l.length ? l.reduce((n, g) => n + pref(g), 0) / l.length : 0;
+  };
+  const affinity = (m: any) => taste(m) + 0.4 * Math.min(3, aYes.get(m.id) ?? 0) - 0.4 * Math.min(3, aNo.get(m.id) ?? 0);
+
+  // Thèmes qui reviennent dans les titres aimés, sauf ceux qui reviennent autant dans les pas aimés.
+  const [tYes, tNo] = [count(yes.flatMap(themesOf)), count(no.flatMap(themesOf))];
+  const themes = [...tYes].map(([k, n]) => [k, n - (tNo.get(k) ?? 0)]).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const shape = SHAPE.filter((g) => !gYes.has(g) && !welcome.includes(g));
+  const lists = await Promise.all(
+    themes.map(([k]) => tmdb(`/discover/${type}`, { include_adult: "false", sort_by: "popularity.desc", with_keywords: String(k), "vote_count.gte": "50" }).catch(() => ({ results: [] }))),
+  );
+  const rated = new Set([...liked, ...disliked]);
+  const picks = merge([...yes.map((d) => d.recommendations?.results ?? []), ...lists.map((l) => l.results ?? [])])
+    .filter((m) => !rated.has(m.id) && !hasGenre(m, shape))
+    .map((m) => {
+      const shared = themes.filter((_, i) => (lists[i].results ?? []).some((x: any) => x.id === m.id));
+      const about = shared.reduce((n, [k]) => n + rarity(lists[themes.findIndex((t) => t[0] === k)].total_results ?? 0), 0);
+      return { m, n: about + 4 * affinity(m), ok: aYes.has(m.id) || shared.length >= 2 };
+    })
+    .filter((x) => x.ok && x.n > 0)
+    .sort((x, y) => y.n - x.n)
+    .map((x) => x.m);
+  return { affinity, picks };
+}
+
+async function solo(c: Criteria, t: Taste, people: number[], page: number, liked: number[], disliked: number[]) {
+  const me = liked.length || disliked.length ? await profile(c.type, liked, disliked, t.genres) : null;
+  /** Les goûts font remonter ou descendre un titre, sans bousculer un classement par note. */
+  const personal = (l: any[]) =>
+    !me || c.sort === "best" ? l : l.map((m, i) => ({ m, n: i / l.length - 1.5 * me.affinity(m) })).sort((x, y) => x.n - y.n).map((x) => x.m);
   const refs = await Promise.all(t.like.map((id) => reference(c.type, id, t.like.length, t.genres)));
-  const credits = people.length && (t.like.length || c.type === "tv") ? await creditsOf(c.type, people) : [];
+  const credits = people.length && (t.like.length || me || c.type === "tv") ? await creditsOf(c.type, people) : [];
   const theirs = new Set(credits.map((m) => m.id));
 
   /* « Dans le style de » : les recommandations communes à plusieurs titres d'abord. */
@@ -303,17 +355,22 @@ async function solo(c: Criteria, t: Taste, people: number[], page: number) {
       .map((x) => x.m);
     close = await checkDetails(c, close);
   }
+  /* Aucun titre cité : on part des titres aimés, dans la limite des critères du soir. */
+  if (page === 1 && !refs.length && me) {
+    close = me.picks.filter((m) => (!t.genres.length || hasGenre(m, t.genres)) && (!people.length || theirs.has(m.id)) && fits(c, m));
+    close = (await checkDetails(c, c.sort === "best" ? ranked(c, close.slice(0, 40)) : close)).slice(0, 24);
+  }
   /* TMDB ne sait pas chercher les séries par personne : on part de sa filmographie. */
   if (people.length && c.type === "tv") {
     const list = credits.filter((m) => (!t.genres.length || hasGenre(m, t.genres)) && (t.genres.length || !hasGenre(m, SKIP.tv)) && fits(c, m));
-    return { close, wide: page === 1 ? await checkDetails(c, ranked(c, list)) : [], more: false };
+    return { close, wide: page === 1 ? personal(await checkDetails(c, ranked(c, list))) : [], more: false };
   }
   /* Ensuite, plus largement : les mêmes thèmes. Sans thème connu, les genres du titre cité. */
   const themes = refs.flatMap((r) => r.themes);
   const styles = t.genres.length ? [t.genres.join("|")] : [...new Set(refs.map((r) => r.genres.join(themes.length ? "|" : ",")).filter(Boolean))];
   const avoid = refs.length ? refs[0].shape.filter((g) => refs.every((r) => r.shape.includes(g))) : [];
   const { found, more } = await discover(c, styles, people, page, themes, avoid);
-  return { close, wide: found, more };
+  return { close, wide: personal(found), more };
 }
 
 /** À deux : seulement des titres qui ont de quoi plaire à chacun. */
@@ -364,8 +421,9 @@ async function ideas(b: any) {
   const page = within(b.page, 1, 20) || 1;
   const taste = (t: any): Taste => ({ genres: ids(t?.genres, 10), like: ids(t?.like, 3) });
   const two = [taste(b), taste(b.partner)];
-  const r = b.partner && two.every((t) => t.genres.length || t.like.length) ? await duo(c, two, page) : await solo(c, two[0], ids(b.people, 3), page);
-  const known = new Set([...two.flatMap((t) => t.like), ...r.close.map((m: any) => m.id)]);
+  const [liked, disliked] = [ids(b.liked, 12), ids(b.disliked, 12)];
+  const r = b.partner && two.every((t) => t.genres.length || t.like.length) ? await duo(c, two, page) : await solo(c, two[0], ids(b.people, 3), page, liked, disliked);
+  const known = new Set([...two.flatMap((t) => t.like), ...disliked, ...r.close.map((m: any) => m.id)]);
   return { close: r.close.map((m: any) => title(m, c.type)), wide: r.wide.filter((m: any) => !known.has(m.id)).map((m: any) => title(m, c.type)), more: r.more };
 }
 

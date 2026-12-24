@@ -152,3 +152,25 @@ test("un genre demandé n'est pas écarté, même absent du titre cité", async 
   await ideas({ type: "tv", like: [69557], genres: [35] });
   assert.ok(discover().every((u) => !u.searchParams.get("without_genres")!.split(",").includes("35")));
 });
+
+test("avis : les titres aimés donnent des idées, les pas aimés sont écartés", async () => {
+  const r = await ideas({ liked: [1, 2], disliked: [10] });
+  assert.equal(r.close[0], 12); // recommandé par les deux
+  assert.ok(!r.close.includes(10) && !r.wide.includes(10));
+  assert.ok(![1, 2].some((x) => r.close.includes(x)));
+});
+
+test("avis : l'envie du soir passe avant", async () => {
+  assert.deepEqual((await ideas({ liked: [1, 2], genres: [35] })).close, []);
+  assert.deepEqual((await ideas({ liked: [2], from: 1980, to: 1999 })).close, [14]);
+});
+
+test("avis : un titre cité l'emporte sur les goûts habituels", async () => {
+  const [a, b] = [await ideas({ like: [1], liked: [2] }), await ideas({ like: [1] })];
+  assert.deepEqual(a.close, b.close);
+});
+
+test("avis sur Fauda : ses thèmes suffisent, même sans recommandation TMDB", async () => {
+  const r = await ideas({ type: "tv", liked: [69557] });
+  assert.deepEqual([...r.close].sort((x, y) => x - y), [1407, 103913]);
+});

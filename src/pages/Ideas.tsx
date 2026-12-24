@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Catalog, Item, Playlist } from "../lib/types";
-import { findHistory, getHistory } from "../lib/library";
-import { findInCatalog, norm, parseTitle } from "../lib/titles";
+import { findHistory, getHistory, getRating, getRatings, isFinished } from "../lib/library";
+import { findInCatalog, norm, parseTitle, ratingKey } from "../lib/titles";
 import { tmdbIdeas, tmdbImage, tmdbSuggest, type IdeaQuery, type Origin, type Suggestion, type TmdbTitle } from "../lib/tmdb";
 import { TmdbCredit } from "../components/People";
 import Card from "../components/Card";
+import Rate from "../components/Rate";
 
 const ORIGINS: [Origin, string][] = [["fr", "Français"], ["us", "Américain"], ["eu", "Européen"], ["world", "D'ailleurs"]];
 type Media = "movie" | "tv";
@@ -74,8 +75,10 @@ interface Criteria {
   period: string;
   sort: IdeaQuery["sort"];
   hideSeen: boolean;
+  /** Tenir compte des titres aimés et pas aimés. */
+  mine: boolean;
 }
-const EMPTY: Criteria = { type: "movie", duo: false, genres2: [], like2: [], origins: [], genres: [], like: [], people: [], minRating: 0, maxRuntime: 0, period: "", sort: "popular", hideSeen: true };
+const EMPTY: Criteria = { type: "movie", duo: false, genres2: [], like2: [], origins: [], genres: [], like: [], people: [], minRating: 0, maxRuntime: 0, period: "", sort: "popular", hideSeen: true, mine: true };
 
 /** Titre proposé : la fiche du catalogue, avec la note et l'année de TMDB. */
 interface Idea {
@@ -108,6 +111,10 @@ const shuffle = <T,>(l: T[]) => {
   }
   return a;
 };
+
+/** Mélange par petits groupes : ça varie, mais les meilleures idées restent en haut. */
+const mix = <T,>(l: T[]) => Array.from({ length: Math.ceil(l.length / 6) }, (_, i) => shuffle(l.slice(i * 6, i * 6 + 6))).flat();
+const TASTES = 12; // avis pris en compte par recherche, tirés au sort au-delà
 
 function Chips<T extends string | number>({ options, on, pick }: { options: [T, string][]; on: (v: T) => boolean; pick: (v: T) => void }) {
   return (
@@ -235,7 +242,27 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
   const toggle = <T,>(l: T[], v: T) => (l.includes(v) ? l.filter((x) => x !== v) : [...l, v]);
 
   const started = useMemo(() => new Set(getHistory(playlist.id).map((h) => h.extra?.seriesId)), [playlist.id, results]); // eslint-disable-line react-hooks/exhaustive-deps
-  const seenBefore = (it: Item) => (it.section === "series" ? started.has(it.id) : !!findHistory(playlist.id, it.key));
+  const seenBefore = (it: Item) => (it.section === "series" ? started.has(it.id) : !!findHistory(playlist.id, it.key)) || !!getRating(it);
+
+  /* Avis du compte, pour la catégorie choisie. */
+  const section = c.type === "tv" ? "series" : "movie";
+  const rated = getRatings().filter((r) => r.section === section);
+  const usable = (liked: boolean) => rated.filter((r) => r.liked === liked && r.tmdb_id).map((r) => r.tmdb_id!);
+  /** Titres regardés ici jusqu'au bout (au moins un épisode pour une série), et titres déjà notés. */
+  const watched = useMemo(() => {
+    const out = new Map<string, Item>();
+    for (const h of getHistory(playlist.id)) {
+      if (h.section !== section || !(isFinished(h) || (h.duration && h.position / h.duration > 0.8))) continue;
+      const [id, name, image] = section === "movie" ? [h.key, h.name, h.image] : [h.extra?.seriesId, h.extra?.seriesName, h.extra?.seriesImage];
+      if (!id || !name) continue;
+      const it = catalog.items.find((i) => i.section === section && (section === "movie" ? i.key : i.id) === id) ?? { key: id, id, section, name, image, categoryId: "" };
+      out.set(ratingKey(it), it);
+    }
+    for (const r of rated) if (!out.has(r.key)) out.set(r.key, { key: r.key, id: r.key, section, name: r.name, image: r.image ?? undefined, categoryId: "", year: r.key.split(":").pop() || undefined });
+    return [...out.values()];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playlist.id, catalog, section, rated.length, getHistory(playlist.id).length]);
+  const unrated = watched.filter((it) => !getRating(it));
 
   /** Change de catégorie ; `keep` : titre choisi dans l'autre catégorie, à garder. */
   const setType = (type: Media, keep: Partial<Criteria> = {}) => {
@@ -246,7 +273,7 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
     set({ type, genres: [], genres2: [], like: [], like2: [], maxRuntime: 0, ...keep });
   };
   const mood = (m: Partial<Criteria>) => {
-    const next: Criteria = { ...EMPTY, type: c.type, origins: c.origins, hideSeen: c.hideSeen, ...m };
+    const next: Criteria = { ...EMPTY, type: c.type, origins: c.origins, hideSeen: c.hideSeen, mine: c.mine, ...m };
     setC(next);
     void search(null, next);
   };
@@ -263,6 +290,7 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
       like: c.like.map((l) => l.id),
       people: c.duo ? [] : c.people.map((p) => p.id),
       partner: c.duo ? { genres: c.genres2, like: c.like2.map((l) => l.id) } : undefined,
+      ...(c.mine && !c.duo ? { liked: shuffle(usable(true)).slice(0, TASTES), disliked: shuffle(usable(false)).slice(0, TASTES) } : {}),
       minRating: c.minRating,
       maxRuntime: c.maxRuntime,
       from,
@@ -272,6 +300,8 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
     const next: Results = previous ? { ...previous, ideas: [...previous.ideas], missing: [...previous.missing] } : { query, type: c.type, duo: c.duo, ideas: [], missing: [], page: 0, more: true };
     const seen = new Set(next.ideas.map((i) => i.item.key));
     const off = new Set(hidden);
+    const no = new Set(c.mine ? usable(false) : []); // pas aimés : jamais proposés
+    const personal = !!(query.liked?.length || query.disliked?.length);
     const goal = next.ideas.length + WANTED;
     setBusy(true);
     setError(false);
@@ -282,11 +312,13 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
     const take = (titles: TmdbTitle[], close: boolean) => {
       const got: Idea[] = [];
       for (const t of titles) {
+        if (no.has(t.id)) continue;
         const it = findInCatalog(catalog, t, off, "FR");
         if (!it) {
           next.missing.push(t);
           continue;
         }
+        if (c.mine && getRating(it)?.liked === false) continue;
         if (seen.has(it.key) || (c.hideSeen && seenBefore(it))) continue;
         seen.add(it.key);
         got.push({
@@ -305,7 +337,8 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
         next.more = r.more;
         const wide = take(r.wide, false);
         // Les plus connus et les pépites sont mélangés : deux soirs de suite, on n'a pas la même liste.
-        next.ideas.push(...take(r.close, true), ...(query.sort === "best" ? wide : shuffle(wide)));
+        const first = take(r.close, true);
+        next.ideas.push(...(personal && !query.like.length ? mix(first) : first), ...(query.sort === "best" ? wide : personal ? mix(wide) : shuffle(wide)));
       }
       setResults(next);
     } catch (e) {
@@ -328,6 +361,7 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
       ))}
     </div>
   );
+  const fromTastes = !!results && !results.duo && !results.query.like.length && !!results.query.liked?.length;
   const extra = [c.minRating, c.maxRuntime, c.period, c.sort !== "popular", !c.hideSeen].filter(Boolean).length;
 
   return (
@@ -384,6 +418,29 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
           );
         })}
         {!c.duo && <Picker kind="person" id="pick-person" label="Avec…" placeholder="Un acteur, une actrice, un réalisateur" value={c.people} onChange={(people) => set({ people })} />}
+        {!c.duo && (
+          <div className="tastes">
+            <label className="pw-show">
+              <input type="checkbox" checked={c.mine} onChange={(e) => set({ mine: e.target.checked })} /> Tenir compte {c.type === "tv" ? "des séries que j'ai aimées" : "des films que j'ai aimés"}
+            </label>
+            {c.mine && !rated.length && <p className="hint">Tu n'as encore donné aucun avis. Ouvre {c.type === "tv" ? "une série" : "un film"} que tu connais et touche 👍 ou 👎.</p>}
+            {watched.length > 0 && (
+              <details>
+                <summary>
+                  Mes avis ({rated.length}){unrated.length > 0 && ` · ${unrated.length} à donner`}
+                </summary>
+                <ul className="rated">
+                  {[...unrated, ...watched.filter((it) => getRating(it))].map((it) => (
+                    <li key={it.key}>
+                      <span>{parseTitle(it.name).title}</span>
+                      <Rate item={it} compact />
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        )}
         <details open={extra > 0 || undefined}>
           <summary>Note, durée, époque…{extra > 0 && ` (${extra})`}</summary>
           <h3>Note minimum</h3>
@@ -395,12 +452,12 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
           <h3>Montrer d'abord</h3>
           <Chips options={SORTS} on={(v) => c.sort === v} pick={(sort) => set({ sort })} />
           <label className="pw-show">
-            <input type="checkbox" checked={c.hideSeen} onChange={(e) => set({ hideSeen: e.target.checked })} /> Masquer ce que j'ai déjà commencé
+            <input type="checkbox" checked={c.hideSeen} onChange={(e) => set({ hideSeen: e.target.checked })} /> Masquer ce que j'ai déjà vu ou commencé
           </label>
         </details>
         <div className="row-actions">
           <button className="primary" disabled={busy || !ready}>{busy ? "Recherche…" : "Donne-moi des idées"}</button>
-          <button type="button" className="ghost" onClick={() => setC({ ...EMPTY, type: c.type, duo: c.duo })}>Tout effacer</button>
+          <button type="button" className="ghost" onClick={() => setC({ ...EMPTY, type: c.type, duo: c.duo, mine: c.mine })}>Tout effacer</button>
         </div>
       </form>
 
@@ -412,9 +469,9 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
             {results.ideas.length > 1 && (
               <button className="ghost" onClick={surprise}>🎲 Choisis pour moi</button>
             )}
-            {close.length > 0 && <h3>{results.duo ? "Les meilleurs compromis" : "Dans le même esprit"}</h3>}
+            {close.length > 0 && <h3>{results.duo ? "Les meilleurs compromis" : fromTastes ? "D'après ce que tu as aimé" : "Dans le même esprit"}</h3>}
             {close.length > 0 && grid(close)}
-            {wide.length > 0 && (close.length > 0 || results.duo) && <h3>{results.duo ? "Un peu des deux" : "Sur des thèmes proches"}</h3>}
+            {wide.length > 0 && (close.length > 0 || results.duo) && <h3>{results.duo ? "Un peu des deux" : fromTastes ? "Plus largement" : "Sur des thèmes proches"}</h3>}
             {wide.length > 0 && grid(wide)}
             {!results.ideas.length && <p>Rien dans ton abonnement ne correspond. Enlève un critère et réessaie.</p>}
             {results.more && (

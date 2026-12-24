@@ -7,6 +7,7 @@ import { imageSrc } from "../lib/relay";
 import { tmdbTitle, type TmdbDetails } from "../lib/tmdb";
 import { CastStrip, matchTitles, TmdbCredit } from "./People";
 import Card from "./Card";
+import Rate from "./Rate";
 import type { PlayRequest } from "./Player";
 
 interface Props {
@@ -145,6 +146,7 @@ export default function Detail({ playlist, item, catalog, hidden, onClose, onBac
                   ▶ Bande-annonce
                 </button>
               )}
+              {item.section !== "live" && <Rate item={item} tmdbId={tmdb?.id} />}
             </div>
           </div>
         </div>

@@ -8,6 +8,7 @@ import {
   getHistory,
   getLists,
   getPlaylistPrefs,
+  getRating,
   isFinished,
   listsContaining,
   loadLibrary,
@@ -19,10 +20,11 @@ import {
   subscribe,
   type HistoryEntry,
 } from "../lib/library";
-import { itemLang, norm } from "../lib/titles";
+import { itemLang, norm, parseTitle } from "../lib/titles";
 import { imageSrc, RELAY_URL } from "../lib/relay";
 import Row from "../components/Row";
 import CategoryGrid from "../components/CategoryGrid";
+import Rate from "../components/Rate";
 import Detail from "../components/Detail";
 import Person from "../components/People";
 import Categories from "../components/Categories";
@@ -86,6 +88,8 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
   const [managing, setManaging] = useState(false);
   const [managingLists, setManagingLists] = useState(false);
   const [picking, setPicking] = useState<Item | null>(null);
+  const [opinion, setOpinion] = useState<Item | null>(null);
+  const lastPlay = useRef<PlayRequest | null>(null);
   const [relayDown, setRelayDown] = useState(false);
 
   // Re-rendu dès que l'historique, Ma liste ou les catégories changent (ici ou après chargement).
@@ -115,6 +119,16 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
   }, [checkRelay]);
 
   useEffect(() => setRowsShown(PAGE), [tab, query]);
+
+  /* Film terminé puis lecteur fermé : on demande s'il a plu. */
+  useEffect(() => {
+    const done = lastPlay.current;
+    lastPlay.current = play;
+    if (play || done?.section !== "movie" || done.live) return;
+    const h = findHistory(playlist.id, done.key);
+    const it = catalog?.items.find((i) => i.key === done.key);
+    if (h && it && isFinished(h) && !getRating(it)) setOpinion(it);
+  }, [play, playlist.id, catalog]);
 
   /* Page catégorie. L'accueil reste monté mais caché, pour retrouver sa position au retour. */
   const hash = useSyncExternalStore(onHash, () => window.location.hash);
@@ -435,6 +449,21 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
             <div className="tracks-actions">
               <button className="ghost" onClick={() => launch({ ...ask.req, startAt: 0 })}>Recommencer</button>
               <button className="primary" onClick={() => launch({ ...ask.req, startAt: ask.entry.position })}>Reprendre</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {opinion && (
+        <div className="modal center" onClick={() => setOpinion(null)}>
+          <div className="tracks-card goto-card" onClick={(e) => e.stopPropagation()}>
+            <h4>Tu as aimé « {parseTitle(opinion.name).title} » ?</h4>
+            <p className="hint">Ton avis sert à te proposer de meilleures idées.</p>
+            <div className="tracks-actions">
+              <Rate item={opinion} onDone={() => setOpinion(null)} />
+            </div>
+            <div className="tracks-actions">
+              <button className="ghost" onClick={() => setOpinion(null)}>Plus tard</button>
             </div>
           </div>
         </div>

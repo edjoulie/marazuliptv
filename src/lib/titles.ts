@@ -30,6 +30,12 @@ export function parseTitle(name: string): { title: string; year?: number; lang?:
   return { title: bare || s.trim(), year, lang };
 }
 
+/** Même titre, même clé : la version 4K et la version normale partagent le même avis. */
+export function ratingKey(item: Item): string {
+  const p = parseTitle(item.name);
+  return `${item.section}:${norm(p.title) || p.title.toLowerCase()}:${p.year ?? String(item.year ?? "").slice(0, 4)}`.slice(0, 400);
+}
+
 interface Entry {
   item: Item;
   year?: number;

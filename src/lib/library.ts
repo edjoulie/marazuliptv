@@ -4,6 +4,8 @@
  * Un cache en mémoire permet un affichage immédiat ; les écritures partent en arrière-plan.
  */
 import { supabase } from "./supabase";
+import { parseTitle, ratingKey } from "./titles";
+import { tmdbTitle } from "./tmdb";
 import type { Item, Section } from "./types";
 
 export interface HistoryEntry {
@@ -39,7 +41,7 @@ const warn = (what: string) => (e: unknown) => console.warn(`[library] ${what}`,
 /* ------------------------------------------------------------------ chargement */
 
 export async function loadLibrary(playlistId: string): Promise<void> {
-  const [h, l, p] = await Promise.all([
+  const [h, l, p, r] = await Promise.all([
     supabase
       .from("watch_history")
       .select("key,name,image,url,section,position,duration,extra,updated_at")
@@ -53,6 +55,7 @@ export async function loadLibrary(playlistId: string): Promise<void> {
       .order("position")
       .order("created_at", { referencedTable: "list_items", ascending: false }),
     supabase.from("playlist_prefs").select("hidden,pinned").eq("playlist_id", playlistId).maybeSingle(),
+    supabase.from("ratings").select("key,section,name,image,tmdb_id,liked").order("updated_at", { ascending: false }).limit(1000),
   ]);
   if (!h.error) histories.set(playlistId, (h.data ?? []) as HistoryEntry[]);
   if (!l.error)
@@ -67,6 +70,8 @@ export async function loadLibrary(playlistId: string): Promise<void> {
     );
   else warn("lists")(l.error);
   if (!p.error) prefs.set(playlistId, (p.data as PlaylistPrefs | null) ?? { hidden: [], pinned: [] });
+  if (!r.error) ratings = new Map(((r.data ?? []) as Rating[]).map((x) => [x.key, x]));
+  else warn("ratings")(r.error);
   await migrateLocalHistory(playlistId);
   emit();
 }
@@ -174,6 +179,58 @@ export function clearHistory(playlistId: string): void {
     .delete()
     .eq("playlist_id", playlistId)
     .then(({ error }) => error && warn("clearHistory")(error));
+}
+
+/* ------------------------------------------------------------------ avis : aimé ou pas aimé */
+
+export interface Rating {
+  key: string;
+  section: "movie" | "series";
+  name: string;
+  image: string | null;
+  tmdb_id: number | null;
+  liked: boolean;
+}
+/** Du plus récent au plus ancien. Communs à tous les abonnements du compte. */
+let ratings = new Map<string, Rating>();
+
+export const getRatings = (): Rating[] => [...ratings.values()];
+export const getRating = (item: Item) => ratings.get(ratingKey(item));
+
+function storeRating(r: Rating): void {
+  void supabase
+    .from("ratings")
+    .upsert({ ...r, updated_at: new Date().toISOString() })
+    .then(({ error }) => error && warn("rate")(error));
+}
+
+/** `null` retire l'avis. L'identifiant TMDB sert au générateur d'idées : on le cherche s'il manque. */
+export function rate(item: Item, liked: boolean | null, tmdbId?: number): void {
+  if (item.section === "live") return;
+  const key = ratingKey(item);
+  const known = ratings.get(key);
+  ratings.delete(key);
+  if (liked === null) {
+    emit();
+    void supabase.from("ratings").delete().eq("key", key).then(({ error }) => error && warn("rate")(error));
+    return;
+  }
+  const r: Rating = { key, section: item.section, name: item.name, image: item.image ?? null, tmdb_id: tmdbId ?? known?.tmdb_id ?? null, liked };
+  ratings = new Map([[key, r], ...ratings]);
+  emit();
+  storeRating(r);
+  if (r.tmdb_id) return;
+  const p = parseTitle(item.name);
+  tmdbTitle({ type: item.section === "series" ? "tv" : "movie", id: item.tmdbId, title: p.title, year: p.year ?? (Number(item.year) || undefined) }).then(
+    (d) => {
+      const now = ratings.get(key);
+      if (!d || !now) return; // introuvable, ou avis retiré entre-temps
+      now.tmdb_id = d.id;
+      emit();
+      storeRating(now);
+    },
+    warn("rate"),
+  );
 }
 
 /* ------------------------------------------------------------------ listes (Ma liste, Enfants…) */

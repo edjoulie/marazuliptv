@@ -365,3 +365,11 @@ ul.welcome { padding-left: 1.2rem; }
 .taste { display: grid; gap: 0.8rem; }
 .taste.duo { border: 1px solid #444; border-radius: 8px; padding: 1rem; }
 .ideas .taste.duo > h3:first-child { color: var(--red); font-size: 1.1rem; }
+
+/* Avis : aimé ou pas aimé */
+.ghost.rate.on, .tracks-card .tracks-actions .ghost.rate.on { background: #fff; color: #000; }
+.ideas .tastes { display: grid; gap: 0.6rem; }
+.rated { list-style: none; margin: 0.6rem 0 0; padding: 0; max-height: 40vh; overflow-y: auto; }
+.rated li { display: flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0; }
+.rated li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rated .rate { padding: 0.4rem 0.8rem; }

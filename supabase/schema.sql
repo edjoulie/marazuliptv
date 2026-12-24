@@ -158,3 +158,23 @@ grant select on public.app_admins, public.account_requests to authenticated;
 grant select on public.app_admins to service_role;
 grant select, insert, update, delete on public.account_requests to service_role;
 -- insert into public.app_admins select id from auth.users where email = 'admin@exemple.fr';
+
+-- ---------------------------------------------------------------- films et séries aimés ou non
+-- Propres au compte, pas à l'abonnement : les avis restent si la playlist change.
+create table if not exists public.ratings (
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  key text not null check (char_length(key) <= 400),
+  section text not null check (section in ('movie', 'series')),
+  name text not null,
+  image text,
+  tmdb_id integer,
+  liked boolean not null,
+  updated_at timestamptz not null default now(),
+  primary key (user_id, key)
+);
+alter table public.ratings enable row level security;
+drop policy if exists "own ratings" on public.ratings;
+create policy "own ratings" on public.ratings for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+revoke all on public.ratings from anon;
+grant select, insert, update, delete on public.ratings to authenticated;

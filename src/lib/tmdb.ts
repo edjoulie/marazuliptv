@@ -70,6 +70,9 @@ export interface IdeaQuery {
   people: number[];
   /** À deux : les goûts de l'autre personne. */
   partner?: { genres: number[]; like: number[] };
+  /** Avis donnés sur le site : titres aimés, titres pas aimés. */
+  liked?: number[];
+  disliked?: number[];
   minRating: number;
   maxRuntime: number;
   from: number;
