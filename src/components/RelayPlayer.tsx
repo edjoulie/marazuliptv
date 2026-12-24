@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PlayerProps } from "./Player";
 import type { EpgEntry } from "../lib/xtream";
 import { relayProbe, relaySession, relayStop, relaySubs, relayVideoUrl, type Cue, type ProbeResult } from "../lib/relay";
+import { feedVideo, needsMse } from "../lib/mse";
 import { getPrefs, setPrefs } from "../lib/store";
 import { langLabel, normLang } from "../lib/lang";
 import { diag, redact, sendDiag } from "../lib/diag";
@@ -40,6 +41,7 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
     void v.play().catch(() => undefined);
   };
   const seekTimer = useRef<number | undefined>(undefined);
+  const retryTimer = useRef<number | undefined>(undefined);
   const pendingSeek = useRef<number | null>(null);
   const cuesRef = useRef<Cue[]>([]);
   const hideTimer = useRef<number | undefined>(undefined);
@@ -110,8 +112,11 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
 
   /* ------------------------------------------------------------ start / seek */
   const startSeq = useRef(0);
+  /** Safari : arrête l'alimentation du lecteur en cours. */
+  const stopFeed = useRef<(() => void) | null>(null);
   const startAt = useCallback(
     async (t: number, a: number, s: number | null, p: ProbeResult) => {
+      if (!video.current) return; // lecteur fermé entre-temps (relance différée)
       const seq = ++startSeq.current;
       window.clearTimeout(seekTimer.current);
       pendingSeek.current = null;
@@ -119,6 +124,8 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
       setError(null);
       cuesRef.current = [];
       setCueText("");
+      stopFeed.current?.(); // l'ancien flux va être coupé par le relais : ce n'est pas la fin du film
+      stopFeed.current = null;
       try {
         const sess = await relaySession({ url: srcUrl.current, audio: a, sub: s, start: Math.max(0, Math.floor(t)), videoCodec: p.video?.codec, transcode: transcode.current });
         if (seq !== startSeq.current) return; // a newer request replaced this one
@@ -126,7 +133,8 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
         sessionRef.current = sess;
         setNow(sess.offset);
         const v = video.current!;
-        v.src = relayVideoUrl(sess.id);
+        if (needsMse()) stopFeed.current = feedVideo(v, relayVideoUrl(sess.id), (what) => diag("relay.mse", what));
+        else v.src = relayVideoUrl(sess.id);
         v.muted = false;
         setMutedByBrowser(false);
         await v.play().catch((err: Error) => {
@@ -203,6 +211,11 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
     })();
     return () => {
       cancelled = true;
+      startSeq.current++;
+      window.clearTimeout(retryTimer.current);
+      window.clearTimeout(seekTimer.current);
+      stopFeed.current?.();
+      stopFeed.current = null;
       const v = video.current;
       if (v) {
         v.pause();
@@ -266,7 +279,7 @@ export default function RelayPlayer({ request, onClose, onProgress, onNext, load
       // Le fournisseur IPTV limite les connexions (429 Too Many Requests) : on laisse passer 8 s.
       setLoading(true);
       const at = request.live ? 0 : nowRef.current;
-      window.setTimeout(() => void startAt(at, audio, sub, probe), 8000);
+      retryTimer.current = window.setTimeout(() => void startAt(at, audio, sub, probe), 8000);
       return;
     }
     // Erreur de décodage ou format refusé : on réessaie une fois en mode compatibilité (réencodage).
