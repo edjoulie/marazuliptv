@@ -383,3 +383,11 @@ ul.welcome { padding-left: 1.2rem; }
 .src-head > input { width: 20px; height: 20px; flex: 0 0 auto; margin: 0; padding: 0; accent-color: var(--red); }
 .src-name { flex: 1; min-width: 0; display: grid; gap: 1px; text-align: left; background: none; border: 0; color: inherit; padding: 0.2rem 0; }
 .src-name small { color: var(--muted); }
+
+/* Donner ses goûts en une minute */
+.taste-start { text-align: center; }
+.taste-start img { width: min(180px, 45vw); aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px; margin: 0 auto; display: block; }
+.taste-title { margin: 0.4rem 0; }
+.taste-title small { color: var(--muted); }
+.ideas .feedback .chips { margin-top: 0.5rem; }
+.goto-card.taste-start .tracks-actions { justify-content: center; }

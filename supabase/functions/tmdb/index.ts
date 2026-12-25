@@ -117,12 +117,14 @@ const EUROPE = new Set([...COUNTRIES.eu, "NL", "CH", "AT", "PT", "FI", "IS", "GR
 const originOf = (c: string) => (c === "FR" ? "fr" : c === "US" ? "us" : EUROPE.has(c) ? "eu" : "world");
 /** Écartés sauf si on les demande : documentaires ; pour les séries, aussi journaux, téléréalité, feuilletons et talk-shows. */
 const SKIP: Record<Media, number[]> = { movie: [99], tv: [99, 10763, 10764, 10766, 10767] };
-const VOTES: Record<Media, { popular: number; best: number; gems: [number, number] }> = {
-  movie: { popular: 50, best: 300, gems: [80, 1500] },
-  tv: { popular: 20, best: 100, gems: [30, 400] },
+/** Votes exigés. `sure` : assez pour que la note soit fiable ; `popular` : le minimum, si on trouve trop peu. */
+const VOTES: Record<Media, { sure: number; popular: number; best: number; gems: [number, number] }> = {
+  movie: { sure: 200, popular: 50, best: 300, gems: [80, 1500] },
+  tv: { sure: 80, popular: 20, best: 100, gems: [30, 400] },
 };
 const GEM_RATING: Record<Media, number> = { movie: 6.8, tv: 7.2 };
 const MAX_SEARCHES = 30;
+const ENOUGH = 20; // en dessous, on accepte aussi des titres moins votés
 
 const ids = (v: unknown, max: number): number[] => (Array.isArray(v) ? [...new Set(v.map(Number))].filter((n) => Number.isInteger(n) && n > 0).slice(0, max) : []);
 const within = (v: unknown, min: number, max: number) => (Number(v) >= min && Number(v) <= max ? Number(v) : 0);
@@ -153,6 +155,19 @@ const DRAMA = 18;
 const SHAPE = [16, 35, 10751, 10762, ...SKIP.tv];
 /** Mots-clés qui ne disent rien du sujet. */
 const VAGUE = /credits?stinger|^woman director$|^based on |^(sequel|prequel|remake|reboot|spin off|miniseries|independent film|short film)$/i;
+
+/** Note rapprochée de la moyenne quand il y a peu de votes : 9/10 sur 60 votes ne bat pas 8,3 sur 20 000. */
+function fairRating(type: Media, m: any): number {
+  const [votes, mean] = type === "tv" ? [100, 7] : [300, 6.3];
+  const v = m.vote_count ?? 0;
+  return (v * (m.vote_average ?? 0) + votes * mean) / (v + votes);
+}
+/** Valeur sûre : bien noté d'abord, connu ensuite, et vraiment du genre demandé (une comédie, pas un film d'action un peu drôle). */
+function worth(type: Media, m: any, asked: Set<number>): number {
+  const genres: number[] = m.genre_ids ?? [];
+  const share = asked.size && genres.length ? genres.filter((g) => asked.has(g)).length / genres.length : 0;
+  return fairRating(type, m) + 0.35 * Math.min(4, Math.log10((m.vote_count ?? 0) + 1)) + 0.7 * share;
+}
 
 interface Reference {
   /** Genres parlants, deux au plus : « Drame » ne compte que s'il est seul. */
@@ -188,7 +203,7 @@ async function reference(type: Media, id: number, count: number, welcome: number
 
   const pool = merge([...lists.map((l) => l.results ?? []), recommended]).filter((m) => m.id !== id && !hasGenre(m, shape) && (!all.includes(16) || hasGenre(m, [16])));
   const common = (m: any) => (all.length ? all.filter((g) => (m.genre_ids ?? []).includes(g)).length / all.length : 0);
-  const score = (m: any, shared: number[]) => shared.reduce((n, k) => n + weight.get(k)!, 0) + 3 * common(m) + (advised.has(m.id) ? 1.5 : 0) + Math.min(1, Math.log10((m.vote_count ?? 0) + 1) / 4);
+  const score = (m: any, shared: number[]) => shared.reduce((n, k) => n + weight.get(k)!, 0) + 3 * common(m) + (advised.has(m.id) ? 1.5 : 0) + Math.min(1, Math.log10((m.vote_count ?? 0) + 1) / 4) + Math.max(-1, Math.min(1, 0.6 * (fairRating(type, m) - 6.5)));
   const first = pool
     .map((m) => ({ m, n: score(m, themes.filter((_, i) => (lists[i].results ?? []).some((x: any) => x.id === m.id))) }))
     .sort((x, y) => y.n - x.n)
@@ -240,9 +255,8 @@ async function discover(c: Criteria, styles: string[], people: number[], page: n
   const v = VOTES[c.type];
   const params: Record<string, string> = {
     include_adult: "false",
-    sort_by: c.sort === "popular" ? "popularity.desc" : "vote_average.desc",
     [`${date}.lte`]: c.to ? [`${c.to}-12-31`, today].sort()[0] : today,
-    "vote_count.gte": String(people.length ? 10 : c.sort === "gems" ? v.gems[0] : v[c.sort]),
+    "vote_count.gte": String(people.length ? 10 : c.sort === "gems" ? v.gems[0] : c.sort === "best" ? v.best : v.sure),
   };
   if (!tv) params["with_runtime.gte"] = "60";
   if (c.sort === "gems") params["vote_count.lte"] = String(v.gems[1]);
@@ -260,20 +274,35 @@ async function discover(c: Criteria, styles: string[], people: number[], page: n
   const kept = (styles.length ? styles : [""]).slice(0, Math.max(1, Math.floor(MAX_SEARCHES / countries.length)));
   const searches = kept.flatMap((style) => countries.map((country) => ({ ...params, ...(style ? { with_genres: style } : {}), ...(country ? { with_origin_country: country } : {}) })));
   const deep = Math.max(1, Math.floor(5 / searches.length)); // pages lues par recherche
-  const answers = await Promise.all(
-    searches.flatMap((q) =>
-      Array.from({ length: deep }, (_, i) => tmdb(`/discover/${c.type}`, { ...q, page: String((page - 1) * deep + i + 1) }).catch((e) => (e.status === 401 ? Promise.reject(e) : { results: [] }))),
-    ),
-  );
-  return {
-    found: ranked(c, merge(answers.map((a) => a.results ?? []))),
-    more: page < 20 && answers.some((a) => (a.total_pages ?? 0) > page * deep),
+  /* « Valeurs sûres » : les plus votés de tous les temps, complétés par ceux dont on parle en ce moment.
+     La popularité TMDB seule suit les visites du jour : elle fait remonter des nouveautés moyennes. */
+  const both = searches.length * 2 <= MAX_SEARCHES;
+  const orders: [string, number][] =
+    c.sort !== "popular" ? [["vote_average.desc", deep]] : both ? [["vote_count.desc", Math.ceil(deep * 0.6)], ["popularity.desc", Math.max(1, Math.floor(deep * 0.4))]] : [["vote_count.desc", 1]];
+  const ask = async (orders: [string, number][], more: Record<string, string> = {}) => {
+    const l = await Promise.all(
+      searches.flatMap((q) =>
+        orders.flatMap(([sort_by, pages]) =>
+          Array.from({ length: pages }, async (_, i) => {
+            const p = (page - 1) * pages + i + 1;
+            const a = await tmdb(`/discover/${c.type}`, { ...q, ...more, sort_by, page: String(p) }).catch((e) => (e.status === 401 ? Promise.reject(e) : { results: [] }));
+            return { results: a.results ?? [], more: (a.total_pages ?? 0) > page * pages };
+          }),
+        ),
+      ),
+    );
+    return { found: merge(l.map((a) => a.results)), more: l.some((a) => a.more) };
   };
+  let got = await ask(orders);
+  const used = searches.length * orders.reduce((n, o) => n + o[1], 0);
+  if (c.sort === "popular" && !people.length && got.found.length < ENOUGH && used + searches.length <= MAX_SEARCHES) {
+    const wider = await ask([["vote_count.desc", 1]], { "vote_count.gte": String(v.popular) });
+    got = { found: merge([got.found, wider.found]), more: got.more || wider.more };
+  }
+  return { found: ranked(c, got.found, asked), more: page < 20 && got.more };
 }
-const ranked = (c: Criteria, l: any[]) => {
-  const key = c.sort === "popular" ? "popularity" : "vote_average";
-  return [...l].sort((a, z) => (z[key] ?? 0) - (a[key] ?? 0));
-};
+const ranked = (c: Criteria, l: any[], asked = new Set<number>()) =>
+  [...l].sort((a, z) => (c.sort === "popular" ? worth(c.type, z, asked) - worth(c.type, a, asked) : (z.vote_average ?? 0) - (a.vote_average ?? 0)));
 const hasGenre = (m: any, genres: number[]) => (m.genre_ids ?? []).some((g: number) => genres.includes(g));
 
 /** Rôles et réalisations de chaque personne. */
@@ -363,7 +392,7 @@ async function solo(c: Criteria, t: Taste, people: number[], page: number, liked
   /* TMDB ne sait pas chercher les séries par personne : on part de sa filmographie. */
   if (people.length && c.type === "tv") {
     const list = credits.filter((m) => (!t.genres.length || hasGenre(m, t.genres)) && (t.genres.length || !hasGenre(m, SKIP.tv)) && fits(c, m));
-    return { close, wide: page === 1 ? personal(await checkDetails(c, ranked(c, list))) : [], more: false };
+    return { close, wide: page === 1 ? personal(await checkDetails(c, ranked(c, list, new Set(t.genres)))) : [], more: false };
   }
   /* Ensuite, plus largement : les mêmes thèmes. Sans thème connu, les genres du titre cité. */
   const themes = refs.flatMap((r) => r.themes);

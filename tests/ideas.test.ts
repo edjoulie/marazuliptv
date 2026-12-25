@@ -38,6 +38,7 @@ const recs: Record<string, object[]> = {
   "1": [m(10), m(11, { genre_ids: [27] }), m(12), m(13, { vote_average: 5 })],
   "2": [m(12), m(14, { release_date: "1990-01-01" })],
 };
+let pool: object[] | null = null;
 globalThis.fetch = (async (input: string) => {
   const u = new URL(input);
   if (u.host === "sb") return Response.json({ id: "u" });
@@ -45,6 +46,7 @@ globalThis.fetch = (async (input: string) => {
   const p = u.pathname.replace("/3", "");
   const id = p.split("/")[2];
   if (fauda(p, u)) return Response.json(fauda(p, u));
+  if (pool && p.startsWith("/discover/")) return Response.json({ results: pool, total_pages: 1 });
   if (p.startsWith("/discover/")) return Response.json({ results: [m(10), m(50), m(51)], total_pages: 9 });
   if (p.endsWith("/recommendations")) return Response.json({ results: [] });
   if (p.endsWith("_credits")) return Response.json({ cast: [m(10)], crew: [{ ...m(12), job: "Director" }, { ...m(14), job: "Producer" }] });
@@ -63,12 +65,14 @@ const ideas = async (q: object) => {
 const discover = () => asked.filter((u) => u.pathname.includes("/discover/"));
 beforeEach(() => void (asked = []));
 
-test("sans critère : cinq pages, triées par popularité, sans documentaire", async () => {
+test("sans critère : les plus votés et ceux du moment, assez votés, sans documentaire", async () => {
   const r = await ideas({});
-  assert.deepEqual(r.wide, [51, 50, 10]);
+  assert.deepEqual([...r.wide].sort(), [10, 50, 51]);
   assert.equal(r.first.rating, 7);
   assert.equal(r.more, true);
-  assert.deepEqual(discover().map((u) => u.searchParams.get("page")), ["1", "2", "3", "4", "5"]);
+  const q = discover().map((u) => ["sort_by", "vote_count.gte", "page"].map((k) => u.searchParams.get(k)).join(" "));
+  assert.deepEqual(q.slice(0, 5), ["vote_count.desc 200 1", "vote_count.desc 200 2", "vote_count.desc 200 3", "popularity.desc 200 1", "popularity.desc 200 2"]);
+  assert.deepEqual(q.slice(5), ["vote_count.desc 50 1"], "trop peu de résultats : on accepte des titres moins votés");
   assert.equal(discover()[0].searchParams.get("without_genres"), "99");
   assert.equal(discover()[0].searchParams.has("with_origin_country"), false);
 });
@@ -76,7 +80,7 @@ test("sans critère : cinq pages, triées par popularité, sans documentaire", a
 test("critères : pays un par un, genres au choix, note, époque, durée", async () => {
   await ideas({ origins: ["fr", "eu"], genres: [35, 53], minRating: 7, from: 2000, to: 2009, maxRuntime: 95, page: 2 });
   const q = discover().map((u) => u.searchParams);
-  assert.equal(new Set(q.map((x) => x.get("with_origin_country"))).size, q.length);
+  assert.equal(new Set(q.map((x) => `${x.get("with_origin_country")} ${x.get("sort_by")}`)).size, q.length);
   assert.ok(q.some((x) => x.get("with_origin_country") === "FR") && !q.some((x) => x.get("with_origin_country")!.includes("|")));
   assert.equal(q[0].get("with_genres"), "35|53");
   assert.equal(q[0].get("vote_average.gte"), "7");
@@ -113,7 +117,7 @@ test("séries : dates, pays et genres propres aux séries", async () => {
   assert.equal(q[0].searchParams.get("with_runtime.lte"), "30");
   assert.match(q[0].searchParams.get("without_genres")!, /10767/);
   asked = [];
-  assert.deepEqual((await ideas({ type: "tv", people: [5] })).wide, [12, 10]);
+  assert.deepEqual((await ideas({ type: "tv", people: [5] })).wide.sort(), [10, 12]);
   assert.equal(discover().length, 0, "pas de filtre par personne pour les séries chez TMDB");
 });
 
@@ -173,4 +177,24 @@ test("avis : un titre cité l'emporte sur les goûts habituels", async () => {
 test("avis sur Fauda : ses thèmes suffisent, même sans recommandation TMDB", async () => {
   const r = await ideas({ type: "tv", liked: [69557] });
   assert.deepEqual([...r.close].sort((x, y) => x - y), [1407, 103913]);
+});
+
+test("valeurs sûres : bien notés et connus d'abord, pas ceux dont on parle aujourd'hui", async () => {
+  pool = [
+    m(1, { popularity: 900, vote_average: 5.8, vote_count: 400 }), // buzz du moment, moyen
+    m(2, { popularity: 5, vote_average: 8.3, vote_count: 20000 }), // classique
+    m(3, { popularity: 50, vote_average: 9, vote_count: 60 }), // 9/10, mais 60 votes
+    m(4, { popularity: 20, vote_average: 7.2, vote_count: 5000, genre_ids: [35] }),
+    m(5, { popularity: 20, vote_average: 7.2, vote_count: 5000, genre_ids: [28, 12, 35, 14] }),
+  ];
+  try {
+    const { wide } = await ideas({});
+    assert.equal(wide[0], 2);
+    assert.equal(wide.at(-1), 1);
+    const comedy = (await ideas({ genres: [35] })).wide;
+    assert.ok(comedy.indexOf(4) < comedy.indexOf(5), "une vraie comédie avant un film d'action un peu drôle");
+    assert.equal((await ideas({ sort: "best" })).wide[0], 3);
+  } finally {
+    pool = null;
+  }
 });
