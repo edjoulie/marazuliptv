@@ -1,7 +1,8 @@
 /**
- * Demandes de compte.
+ * Demandes de compte, support et boîte à idées.
  * - request : ouvert à tous (page de connexion). La réponse est toujours la même : on ne révèle pas qui a un compte.
  * - approve / refuse : réservé aux utilisateurs listés dans app_admins. « approve » envoie l'invitation Supabase.
+ * - message : question ou idée. Ouvert à tous aussi (on peut avoir besoin d'aide pour se connecter) ; avec une session, l'adresse est celle du compte.
  * Chaque demande prévient les administrateurs par email si le secret SMTP_PASS existe (mot de passe de la boîte SMTP_USER).
  * À déployer sans vérification JWT de la passerelle : les droits sont contrôlés ici.
  */
@@ -16,6 +17,8 @@ const SMTP_PASS = Deno.env.get("SMTP_PASS");
 const SITE = "https://tv.lhib.io";
 const MAX_PER_HOUR = 15;
 const MAX_PENDING = 100;
+const MAX_MESSAGES = { account: 10, visitors: 10 }; // par heure : par compte, et pour tous les visiteurs non connectés
+const EMAIL = /^[^\s@<>"',;:\\()[\]]+@[^\s@<>"',;:\\()[\]]+\.[a-z0-9-]{2,}$/;
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -30,8 +33,8 @@ async function db(path: string, init: RequestInit = {}): Promise<Response> {
   if (!r.ok) throw new Error(`base ${r.status}`);
   return r;
 }
-async function count(filter: string): Promise<number> {
-  const r = await db(`account_requests?select=id&${filter}`, { method: "HEAD", headers: { Prefer: "count=exact" } });
+async function count(filter: string, table = "account_requests"): Promise<number> {
+  const r = await db(`${table}?select=id&${filter}`, { method: "HEAD", headers: { Prefer: "count=exact" } });
   return Number(r.headers.get("content-range")?.split("/")[1] ?? 0);
 }
 interface Row {
@@ -40,9 +43,9 @@ interface Row {
   status: "pending" | "approved" | "refused";
 }
 
-/** Email aux administrateurs. Un échec est journalisé mais ne bloque jamais la demande. */
-async function notify(email: string, name: string | null): Promise<void> {
-  if (!SMTP_PASS) return;
+/** Email aux administrateurs. Vrai s'il est parti ; un échec est journalisé. */
+async function mailAdmins(subject: string, text: string, replyTo?: string): Promise<boolean> {
+  if (!SMTP_PASS) return false;
   try {
     const admins = (await (await db("app_admins?select=user_id")).json()) as { user_id: string }[];
     const to: string[] = [];
@@ -50,7 +53,7 @@ async function notify(email: string, name: string | null): Promise<void> {
       const r = await fetch(`${URL_}/auth/v1/admin/users/${a.user_id}`, { headers: service });
       if (r.ok) to.push((await r.json()).email);
     }
-    if (!to.length) return;
+    if (!to.length) return false;
     // @ts-ignore module fourni par Deno
     const { default: nodemailer } = await import("npm:nodemailer@11.1.0");
     const port = Number(Deno.env.get("SMTP_PORT") ?? 465);
@@ -58,20 +61,25 @@ async function notify(email: string, name: string | null): Promise<void> {
     await mail.sendMail({
       from: { name: "Marazuliptv", address: SMTP_USER },
       to,
-      subject: `Demande de compte : ${email}`,
-      text: `Nouvelle demande de compte sur MarazulIPTV.\n\nEmail : ${email}\nNom : ${name ?? "non précisé"}\n\nPour accepter ou refuser, ouvre ${SITE} puis « Mon compte ».\n`,
+      ...(replyTo ? { replyTo } : {}),
+      subject,
+      text,
     });
-    console.log("alerte envoyée");
+    console.log("email envoyé");
+    return true;
   } catch (e) {
-    console.error("alerte non envoyée :", e instanceof Error ? e.message : e);
+    console.error("email non envoyé :", e instanceof Error ? e.message : e);
+    return false;
   }
 }
+const notify = (email: string, name: string | null) =>
+  mailAdmins(`Demande de compte : ${email}`, `Nouvelle demande de compte sur MarazulIPTV.\n\nEmail : ${email}\nNom : ${name ?? "non précisé"}\n\nPour accepter ou refuser, ouvre ${SITE} puis « Mon compte ».\n`);
 const inBackground = (p: Promise<unknown>) => typeof EdgeRuntime !== "undefined" && EdgeRuntime?.waitUntil(p);
 
 async function request(b: Record<string, unknown>): Promise<Response> {
   const email = String(b.email ?? "").trim().toLowerCase();
   const name = String(b.name ?? "").replace(/\s+/g, " ").trim().slice(0, 60) || null;
-  if (email.length > 254 || !/^[^\s@<>"',;:\\()[\]]+@[^\s@<>"',;:\\()[\]]+\.[a-z0-9-]{2,}$/.test(email)) return json(400, { error: "Adresse email invalide" });
+  if (email.length > 254 || !EMAIL.test(email)) return json(400, { error: "Adresse email invalide" });
   if (b.website) return json(200, { ok: true }); // champ piège, invisible pour un humain
 
   const [known] = (await (await db(`account_requests?select=id,email,status&email=eq.${encodeURIComponent(email)}`)).json()) as Row[];
@@ -92,13 +100,43 @@ async function request(b: Record<string, unknown>): Promise<Response> {
 }
 
 /** null : session absente, expirée ou fermée. */
-async function isAdmin(req: Request): Promise<boolean | null> {
+async function currentUser(req: Request): Promise<{ id: string; email: string } | null> {
   const u = await fetch(`${URL_}/auth/v1/user`, { headers: { apikey: ANON, Authorization: req.headers.get("Authorization") ?? "" } });
   if (u.status >= 500) throw new Error(`auth ${u.status}`);
   if (!u.ok) return null;
-  const { id } = await u.json();
-  if (!/^[0-9a-f-]{36}$/.test(String(id))) return false;
+  const { id, email } = await u.json();
+  return /^[0-9a-f-]{36}$/.test(String(id)) ? { id, email: String(email ?? "") } : null;
+}
+async function isAdmin(req: Request): Promise<boolean | null> {
+  const user = await currentUser(req);
+  if (!user) return null;
+  const { id } = user;
   return ((await (await db(`app_admins?select=user_id&user_id=eq.${id}`)).json()) as unknown[]).length === 1;
+}
+
+/** Support ou boîte à idées : gardé en base, puis envoyé par email. « Répondre » écrit directement à la personne. */
+async function message(req: Request, b: Record<string, unknown>): Promise<Response> {
+  const text = String(b.text ?? "").trim();
+  if (!text || text.length > 3000) return json(400, { error: text ? "Message trop long (3 000 caractères au plus)" : "Écris ton message" });
+  if (b.website) return json(200, { ok: true }); // champ piège, invisible pour un humain
+  const kind = b.kind === "idea" ? "idea" : "support";
+  const user = await currentUser(req);
+  const email = user?.email || String(b.email ?? "").trim().toLowerCase();
+  if (email.length > 254 || !EMAIL.test(email)) return json(400, { error: "Adresse email invalide" });
+  const device = String(b.device ?? "").replace(/\s+/g, " ").trim().slice(0, 300) || null;
+
+  const hourAgo = encodeURIComponent(new Date(Date.now() - 3_600_000).toISOString());
+  const recent = await count(`created_at=gte.${hourAgo}&user_id=${user ? `eq.${user.id}` : "is.null"}`, "messages");
+  if (recent >= (user ? MAX_MESSAGES.account : MAX_MESSAGES.visitors)) return json(429, { error: "Trop de messages en ce moment. Réessaie dans une heure." });
+  const id = crypto.randomUUID();
+  await db("messages", { method: "POST", body: JSON.stringify({ id, user_id: user?.id ?? null, kind, email, body: text, device }) });
+
+  const what = kind === "idea" ? "Idée" : "Support";
+  const from = user ? email : `${email} (non connecté, adresse non vérifiée)`;
+  const sent = await mailAdmins(`${what} MarazulIPTV : ${email}`, `${text}\n\n---\nDe : ${from}\nAppareil : ${device ?? "inconnu"}\n\nPour lui répondre, réponds simplement à cet email.\n`, email);
+  if (!sent) return json(502, { error: "Ton message n'a pas pu être envoyé. Réessaie dans quelques minutes." });
+  await db(`messages?id=eq.${id}`, { method: "PATCH", body: JSON.stringify({ mailed: true }) });
+  return json(200, { ok: true });
 }
 
 async function decide(id: string, approve: boolean): Promise<Response> {
@@ -125,9 +163,10 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
   try {
     const text = await req.text();
-    if (text.length > 2000) return json(413, { error: "Demande trop longue" });
+    if (text.length > 8000) return json(413, { error: "Demande trop longue" });
     const b = JSON.parse(text || "{}");
     if (b.action === "request") return await request(b);
+    if (b.action === "message") return await message(req, b);
     if (b.action !== "approve" && b.action !== "refuse") return json(400, { error: "Action inconnue" });
     const admin = await isAdmin(req);
     if (admin === null) return json(401, { error: "Ta session a expiré. Déconnecte-toi puis reconnecte-toi." });

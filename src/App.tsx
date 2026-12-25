@@ -7,13 +7,14 @@ import type { Playlist } from "./lib/types";
 import Login from "./pages/Login";
 import Playlists from "./pages/Playlists";
 import Browse from "./pages/Browse";
+import Help from "./pages/Help";
 import Account, { SetPassword } from "./pages/Account";
 
 export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [activeId, setActiveId] = useState<string | null>(() => localStorage.getItem("mz.active"));
-  const [view, setView] = useState<"browse" | "playlists" | "account">("browse");
+  const [view, setView] = useState<"browse" | "playlists" | "account" | "help">("browse");
   const [managing, setManaging] = useState(false);
   const [settingPassword, setSettingPassword] = useState(authLink.type !== null);
 
@@ -100,8 +101,11 @@ export default function App() {
             {!!requests?.length && <span className="badge" title="Demandes de compte en attente">{requests.length}</span>}
           </button>
         )}
+        {view !== "help" && <button className="ghost" onClick={() => setView("help")}>Aide</button>}
       </header>
-      {view === "account" ? (
+      {view === "help" ? (
+        <Help email={session.user.email} />
+      ) : view === "account" ? (
         <Account email={session.user.email} requests={requests} onRequestsChanged={loadRequests} />
       ) : view === "playlists" || !active ? (
         <Playlists

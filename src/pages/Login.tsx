@@ -1,4 +1,5 @@
 import { useState } from "react";
+import Help from "./Help";
 import { requestAccount } from "../lib/accounts";
 import { authLink, supabase } from "../lib/supabase";
 
@@ -60,6 +61,7 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const [resetSent, setResetSent] = useState(false);
   const [requesting, setRequesting] = useState(false);
+  const [helping, setHelping] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,6 +79,17 @@ export default function Login() {
     else setResetSent(true);
   };
 
+  if (helping)
+    return (
+      <div className="app">
+        <header className="topbar">
+          <h1 className="logo">marazul<span>iptv</span></h1>
+          <div className="spacer" />
+          <button className="ghost" onClick={() => setHelping(false)}>Retour</button>
+        </header>
+        <Help />
+      </div>
+    );
   if (requesting) return <RequestAccount onBack={() => setRequesting(false)} />;
 
   return (
@@ -108,6 +121,9 @@ export default function Login() {
         </button>
         <button type="button" className="ghost" onClick={() => setRequesting(true)}>
           Demander un compte
+        </button>
+        <button type="button" className="link" onClick={() => setHelping(true)}>
+          Besoin d'aide ?
         </button>
       </form>
     </div>

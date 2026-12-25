@@ -19,7 +19,7 @@ globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
   const eq = (k: string) => u.searchParams.get(k)?.replace(/^eq\./, "");
   if (u.pathname === "/auth/v1/user") {
     const id = { "Bearer admin": ADMIN, "Bearer user": USER }[headers.Authorization];
-    return id ? Response.json({ id }) : Response.json({}, { status: 401 });
+    return id ? Response.json({ id, email: id === USER ? "user@exemple.fr" : "admin@exemple.fr" }) : Response.json({}, { status: 401 });
   }
   assert.equal(headers.Authorization, "Bearer service");
   if (u.pathname === "/auth/v1/invite") {
@@ -93,4 +93,20 @@ test("échec d'envoi : la demande reste en attente", async () => {
   assert.equal(rows[0].status, "pending");
   inviteError = { status: 422, code: "email_exists" };
   assert.match((await call({ action: "approve", id: rows[0].id }, "admin")).body.note, /déjà un compte/);
+});
+
+test("support et idées : adresse du compte si connecté, sinon adresse valable exigée ; plafond ; rien n'est annoncé envoyé à tort", async () => {
+  const send = (b: object, token = "") => call({ action: "message", kind: "idea", text: "Une idée", ...b }, token);
+  assert.equal((await send({ text: "  " }, "user")).status, 400);
+  assert.equal((await send({ email: "pas-un-email" })).status, 400);
+  assert.equal((await send({ text: "x".repeat(3001) }, "user")).status, 400);
+  assert.deepEqual(await send({ email: "bot@exemple.fr", website: "x" }), { status: 200, body: { ok: true } });
+  assert.equal(rows.length, 0);
+  // Pas de mot de passe SMTP dans ce test : le message est gardé, mais on ne dit pas qu'il est parti.
+  assert.equal((await send({ email: "autre@exemple.fr" }, "user")).status, 502);
+  assert.equal(rows[0].email, "user@exemple.fr", "l'adresse saisie ne remplace pas celle du compte");
+  assert.equal((await send({ email: " Lea@Exemple.fr " })).status, 502);
+  assert.equal(rows[1].email, "lea@exemple.fr");
+  for (let i = 0; i < 9; i++) await send({ email: "lea@exemple.fr" });
+  assert.equal((await send({ email: "lea@exemple.fr" })).status, 429);
 });

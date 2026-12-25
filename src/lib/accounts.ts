@@ -20,6 +20,9 @@ async function call(body: Record<string, unknown>): Promise<{ note?: string }> {
 }
 
 export const requestAccount = (email: string, name: string, website: string) => call({ action: "request", email, name, website });
+/** Support ou boîte à idées. Sans session, l'adresse est obligatoire. */
+export const sendMessage = (m: { kind: "support" | "idea"; text: string; email: string; website: string }) =>
+  call({ action: "message", ...m, device: navigator.userAgent });
 export const decideRequest = (id: string, approve: boolean) => call({ action: approve ? "approve" : "refuse", id });
 
 /** null si l'utilisateur n'est pas administrateur. */

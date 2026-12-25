@@ -178,3 +178,21 @@ create policy "own ratings" on public.ratings for all to authenticated
   using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 revoke all on public.ratings from anon;
 grant select, insert, update, delete on public.ratings to authenticated;
+
+-- ---------------------------------------------------------------- messages : support et boîte à idées
+-- Écrits et lus seulement par la fonction « accounts », qui les envoie par email aux administrateurs.
+create table if not exists public.messages (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references auth.users (id) on delete cascade,
+  kind text not null check (kind in ('support', 'idea')),
+  email text not null check (char_length(email) <= 254),
+  body text not null check (char_length(body) between 1 and 3000),
+  device text check (char_length(device) <= 300),
+  mailed boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index if not exists messages_recent on public.messages (created_at desc);
+create index if not exists messages_user on public.messages (user_id);
+alter table public.messages enable row level security;
+revoke all on public.messages from anon, authenticated;
+grant select, insert, update on public.messages to service_role;
