@@ -14,6 +14,7 @@ export default function App() {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [activeId, setActiveId] = useState<string | null>(() => localStorage.getItem("mz.active"));
   const [view, setView] = useState<"browse" | "playlists" | "account">("browse");
+  const [managing, setManaging] = useState(false);
   const [settingPassword, setSettingPassword] = useState(authLink.type !== null);
 
   useEffect(() => {
@@ -87,7 +88,10 @@ export default function App() {
           </select>
         )}
         <div className="spacer" />
-        <button className="ghost" onClick={() => setView(view === "browse" ? "playlists" : "browse")}>
+        <button className="ghost" onClick={() => {
+            setManaging(false);
+            setView(view === "browse" ? "playlists" : "browse");
+          }}>
           {view === "browse" ? "Mes abonnements" : "Retour"}
         </button>
         {view !== "account" && (
@@ -105,11 +109,17 @@ export default function App() {
           onChanged={refresh}
           onOpen={(id) => {
             setActiveId(id);
+            setManaging(false);
+            setView("browse");
+          }}
+          onSources={(id) => {
+            setActiveId(id);
+            setManaging(true);
             setView("browse");
           }}
         />
       ) : (
-        <Browse key={active.id} playlist={active} />
+        <Browse key={active.id} playlist={active} manage={managing} />
       )}
     </div>
   );

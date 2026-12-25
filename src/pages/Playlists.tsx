@@ -7,11 +7,13 @@ interface Props {
   playlists: Playlist[];
   onChanged: () => Promise<void>;
   onOpen: (id: string) => void;
+  /** Ouvre l'abonnement sur le choix des sources affichées. */
+  onSources: (id: string) => void;
 }
 
 const empty: Partial<Playlist> = { kind: "xtream", name: "", server: "", username: "", password: "", m3u_url: "" };
 
-export default function Playlists({ playlists, onChanged, onOpen }: Props) {
+export default function Playlists({ playlists, onChanged, onOpen, onSources }: Props) {
   const [form, setForm] = useState<Partial<Playlist> | null>(playlists.length ? null : { ...empty });
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -65,6 +67,7 @@ export default function Playlists({ playlists, onChanged, onOpen }: Props) {
             </div>
             <div className="row-actions">
               <button className="primary" onClick={() => onOpen(p.id)}>Ouvrir</button>
+              <button className="ghost" onClick={() => onSources(p.id)}>Choisir ce qui s'affiche</button>
               <button className="ghost" onClick={() => setForm({ ...p })}>Modifier</button>
               <button className="ghost danger" onClick={() => remove(p)}>Supprimer</button>
             </div>

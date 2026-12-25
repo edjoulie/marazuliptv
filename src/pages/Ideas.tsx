@@ -315,7 +315,7 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
         if (no.has(t.id)) continue;
         const it = findInCatalog(catalog, t, off, "FR");
         if (!it) {
-          next.missing.push(t);
+          if (!findInCatalog(catalog, t, new Set())) next.missing.push(t); // sinon : présent, mais masqué
           continue;
         }
         if (c.mine && getRating(it)?.liked === false) continue;
@@ -348,10 +348,12 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
     if (me === run.current) setBusy(false);
   };
 
-  const close = results?.ideas.filter((i) => i.close) ?? [];
-  const wide = results?.ideas.filter((i) => !i.close) ?? [];
+  // Une source masquée après la recherche disparaît aussi des idées déjà affichées.
+  const ideas = results?.ideas.filter((i) => !hidden.includes(i.item.categoryId)) ?? [];
+  const close = ideas.filter((i) => i.close);
+  const wide = ideas.filter((i) => !i.close);
   const surprise = () => {
-    const pool = close.length >= 5 ? close : results!.ideas;
+    const pool = close.length >= 5 ? close : ideas;
     onOpen(pool[Math.floor(Math.random() * pool.length)].item);
   };
   const grid = (ideas: Idea[]) => (
@@ -466,14 +468,14 @@ export default function Ideas({ playlist, catalog, hidden, onOpen, onBack }: Pro
         {busy && !results && <p className="hint">On cherche dans ton abonnement…</p>}
         {results && (
           <>
-            {results.ideas.length > 1 && (
+            {ideas.length > 1 && (
               <button className="ghost" onClick={surprise}>🎲 Choisis pour moi</button>
             )}
             {close.length > 0 && <h3>{results.duo ? "Les meilleurs compromis" : fromTastes ? "D'après ce que tu as aimé" : "Dans le même esprit"}</h3>}
             {close.length > 0 && grid(close)}
             {wide.length > 0 && (close.length > 0 || results.duo) && <h3>{results.duo ? "Un peu des deux" : fromTastes ? "Plus largement" : "Sur des thèmes proches"}</h3>}
             {wide.length > 0 && grid(wide)}
-            {!results.ideas.length && <p>Rien dans ton abonnement ne correspond. Enlève un critère et réessaie.</p>}
+            {!ideas.length && <p>Rien dans ton abonnement ne correspond. Enlève un critère et réessaie.</p>}
             {results.more && (
               <div className="more">
                 <button className="ghost" disabled={busy} onClick={() => search(results, { ...c, duo: results.duo })}>{busy ? "Recherche…" : "D'autres idées"}</button>

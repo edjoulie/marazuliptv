@@ -373,3 +373,13 @@ ul.welcome { padding-left: 1.2rem; }
 .rated li { display: flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0; }
 .rated li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .rated .rate { padding: 0.4rem 0.8rem; }
+
+/* Choisir ce qui s'affiche : sources puis catégories */
+.src-list { display: grid; gap: 6px; max-height: 50vh; overflow-y: auto; align-content: start; }
+.src-list h3 { margin: 0.3rem 0; font-size: 0.95rem; }
+.src-list .cat-list { max-height: none; overflow: visible; padding: 2px 0 6px 1rem; }
+.src-head { display: flex; align-items: center; gap: 0.7rem; background: #2a2a2a; border-radius: 4px; padding: 0.4rem 0.6rem; }
+.src-head.off .src-name { opacity: 0.5; }
+.src-head > input { width: 20px; height: 20px; flex: 0 0 auto; margin: 0; padding: 0; accent-color: var(--red); }
+.src-name { flex: 1; min-width: 0; display: grid; gap: 1px; text-align: left; background: none; border: 0; color: inherit; padding: 0.2rem 0; }
+.src-name small { color: var(--muted); }

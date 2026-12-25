@@ -37,7 +37,8 @@ export function matchTitles(catalog: Catalog, titles: TmdbTitle[], hidden: Set<s
   const missing: TmdbTitle[] = [];
   for (const t of titles) {
     const it = findInCatalog(catalog, t, hidden, lang);
-    if (!it) missing.push(t);
+    // Présent mais masqué par l'utilisateur : ni proposé, ni annoncé comme absent.
+    if (!it) findInCatalog(catalog, t, new Set()) || missing.push(t);
     else if (!seen.has(it.key)) {
       seen.add(it.key);
       found.push(it.image || !t.poster ? it : { ...it, image: tmdbImage(t.poster, "w342") });

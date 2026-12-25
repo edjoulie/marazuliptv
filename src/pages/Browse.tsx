@@ -20,6 +20,7 @@ import {
   subscribe,
   type HistoryEntry,
 } from "../lib/library";
+import { hiddenCategories } from "../lib/sources";
 import { itemLang, norm, parseTitle } from "../lib/titles";
 import { imageSrc, RELAY_URL } from "../lib/relay";
 import Row from "../components/Row";
@@ -73,7 +74,7 @@ export async function seriesRequests(playlist: Playlist, series: { id: string; n
   return reqs;
 }
 
-export default function Browse({ playlist }: { playlist: Playlist }) {
+export default function Browse({ playlist, manage = false }: { playlist: Playlist; manage?: boolean }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [tab, setTab] = useState<Section>("movie");
@@ -85,7 +86,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
   const popSheet = () => setSheets((l) => l.slice(0, -1));
   const [play, setPlay] = useState<PlayRequest | null>(null);
   const [ask, setAsk] = useState<{ req: PlayRequest; entry: HistoryEntry } | null>(null);
-  const [managing, setManaging] = useState(false);
+  const [managing, setManaging] = useState(manage);
   const [managingLists, setManagingLists] = useState(false);
   const [picking, setPicking] = useState<Item | null>(null);
   const [opinion, setOpinion] = useState<Item | null>(null);
@@ -214,10 +215,12 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
   };
 
   const prefs = getPlaylistPrefs(playlist.id);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const hiddenCats = useMemo(() => (catalog ? hiddenCategories(catalog, prefs.hidden) : []), [catalog, prefs.hidden]);
 
   const { rows, hero, total } = useMemo(() => {
     if (!catalog) return { rows: [], hero: null, total: 0 };
-    const hidden = new Set(prefs.hidden);
+    const hidden = new Set(hiddenCats);
     const visible = catalog.items.filter((i) => !hidden.has(i.categoryId));
     const words = norm(query).split(" ").filter(Boolean);
     if (words.length) {
@@ -311,8 +314,8 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
           </button>
         ))}
         <button className={ideas ? "on" : ""} onClick={() => ideas || openPage(IDEAS_HASH)}>Que regarder ?</button>
-        <button className="ghost small" onClick={() => setManaging(true)} title="Masquer ou épingler des catégories">
-          Catégories
+        <button className="ghost small" onClick={() => setManaging(true)} title="Choisir les sources et catégories affichées">
+          Sources
         </button>
         <button className="ghost small" onClick={() => setManagingLists(true)} title="Créer, renommer, supprimer des listes">
           Listes
@@ -324,7 +327,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
         <CategoryGrid key={category.id} title={category.name} items={categoryItems} onOpen={open} onBack={leavePage} />
       )}
 
-      {ideas && <Ideas playlist={playlist} catalog={catalog} hidden={prefs.hidden} onOpen={open} onBack={leavePage} />}
+      {ideas && <Ideas playlist={playlist} catalog={catalog} hidden={hiddenCats} onOpen={open} onBack={leavePage} />}
 
       <div hidden={!!category || ideas}>
         {hero && (
@@ -391,7 +394,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
             </button>
           </div>
         )}
-        {total === 0 && <p className="center-msg">{query.trim() ? `Aucun résultat pour « ${query.trim()} ».` : "Rien dans cette section."}</p>}
+        {total === 0 && <p className="center-msg">{query.trim() ? `Aucun résultat pour « ${query.trim()} ».` : hiddenCats.length ? "Rien ici : tout est masqué dans « Sources »." : "Rien dans cette section."}</p>}
       </div>
 
       {sheet && "person" in sheet && (
@@ -399,7 +402,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
           key={`person:${sheets.length}`}
           id={sheet.person}
           catalog={catalog}
-          hidden={prefs.hidden}
+          hidden={hiddenCats}
           lang={sheet.lang}
           onItem={openRelated}
           onBack={popSheet}
@@ -412,7 +415,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
           playlist={playlist}
           item={sheet.item}
           catalog={catalog}
-          hidden={prefs.hidden}
+          hidden={hiddenCats}
           onClose={() => setSelected(null)}
           onBack={sheets.length > 1 ? popSheet : undefined}
           onPerson={(id) => pushSheet({ person: id, lang: itemLang(catalog, sheet.item) })}
@@ -424,8 +427,7 @@ export default function Browse({ playlist }: { playlist: Playlist }) {
 
       {managing && (
         <Categories
-          categories={catalog.categories}
-          items={catalog.items}
+          catalog={catalog}
           prefs={prefs}
           initialSection={tab}
           onSave={(p) => savePlaylistPrefs(playlist.id, p)}
