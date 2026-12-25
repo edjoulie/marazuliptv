@@ -15,7 +15,6 @@ const FAQ: [string, [string, string][]][] = [
     [
       ["J'ai oublié mon mot de passe", "Sur la page de connexion, saisis ton email puis touche « Mot de passe oublié ? ». Si rien n'arrive, vérifie que l'adresse est exactement celle de ton compte (.com ou .fr, par exemple), puis regarde dans les spams. Par sécurité, le site ne dit pas si l'adresse est inconnue."],
       ["Mon lien d'activation ne marche plus", "Il ne sert qu'une fois et finit par expirer. Touche « Mot de passe oublié ? » pour en recevoir un autre. Si tu n'as jamais activé ton compte, touche « Demander un compte » avec la même adresse."],
-      ["Qui voit ce que je regarde ?", "Les autres utilisateurs ne voient rien. Ton mot de passe du site est chiffré, personne ne peut le lire. Ton abonnement, ton historique et tes avis sont enregistrés avec ton compte ; Edouard, qui gère le site, y a techniquement accès."],
     ],
   ],
   [
